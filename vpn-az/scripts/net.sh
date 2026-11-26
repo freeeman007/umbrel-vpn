@@ -10,6 +10,9 @@ STATE="$DATA/state"
 PROFILES="$DATA/profiles"
 DNS_PORT=${DNS_PORT:-5399}
 DNS_UPSTREAM=${AZ_DNS_UPSTREAM:-1.1.1.1}
+# DNS, который сервер прислал пушем (dhcp-option DNS). Если он есть — резолвер
+# спрашивает именно его, и запросы идут через туннель, как в клиентах Windows.
+PUSH_DNS_FILE="$STATE/push_dns"
 VPN_SUBNET=${AZ_VPN_SUBNET:-10.28.0.0/22}
 OVPN_DEV=azvpn
 WG0=wg0
@@ -114,9 +117,12 @@ protect_resolvers() {
     lan_info
     [ -n "${LAN_GW:-}" ] && [ -n "${LAN_IF:-}" ] || return 0
     _n=0
+    _push=" $(push_dns) "
     for _ns in $(awk '/^nameserver[ \t]+[0-9.]+/{print $2}' /etc/resolv.conf 2>/dev/null) \
                "$DNS_UPSTREAM" 1.1.1.1 9.9.9.9 8.8.8.8; do
         case "$_ns" in 127.*|0.0.0.0|"") continue ;; esac
+        # DNS из пуша сервера трогать нельзя: он обязан идти через туннель
+        case "$_push" in *" $_ns "*) continue ;; esac
         ip route replace "$_ns/32" via "$LAN_GW" dev "$LAN_IF" 2>/dev/null && _n=$((_n+1))
     done
     [ "$_n" -gt 0 ] && log "dns: резолверы ($_n) выведены мимо туннеля через $LAN_GW"
@@ -180,6 +186,7 @@ ovpn_start() { # ovpn_start <id>
     openvpn --cd "$_dir" --config "$_conf" --dev "$OVPN_DEV" --dev-type tun \
             $_extra --log "$DATA/ovpn.log" --writepid "$(ovpn_pid_file "$_id")" --daemon \
             --script-security 2 --ping 5 --ping-restart 12 --explicit-exit-notify 1 \
+            --route-up "/bin/sh $DATA/net.sh route-up" \
             --pull-filter ignore "ping-restart" --pull-filter ignore "ping" 2>>"$DATA/ovpn.log" \
         || { set_error "openvpn не запустился (см. журнал)"; return 1; }
 
@@ -471,6 +478,67 @@ aux_reup() {
 # ---------------------------------------------------------------- DNS
 dns_user() { id -u dnsres >/dev/null 2>&1 || adduser -D -H -u "$DNS_UID" dnsres 2>/dev/null ; }
 
+# push_dns — список DNS, присланных сервером (dhcp-option DNS), через пробел
+push_dns() { tr '\n' ' ' < "$PUSH_DNS_FILE" 2>/dev/null | tr -s ' ' | sed 's/^ *//;s/ *$//' ; }
+
+# upstream_effective — кого спрашивает локальный резолвер: пушнутый сервером DNS,
+# а если пуша нет — прежний публичный резолвер
+upstream_effective() { _p=$(push_dns); [ -n "$_p" ] && echo "$_p" || echo "$DNS_UPSTREAM" ; }
+
+# dns_probe_port — отвечает ли локальный резолвер по-настоящему (не пустой ли кэш)
+dns_probe_port() {
+    python3 - "$DNS_PORT" <<'PY' 2>/dev/null
+import socket, struct, random, sys
+port = int(sys.argv[1])
+tid = random.randint(0, 65535)
+p = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
+for part in "api.themoviedb.org".split("."):
+    p += bytes([len(part)]) + part.encode()
+p += b"\x00" + struct.pack(">HH", 1, 1)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(4)
+try:
+    s.sendto(p, ("127.0.0.1", port)); d, _ = s.recvfrom(2048)
+except OSError:
+    sys.exit(1)
+sys.exit(0 if struct.unpack(">H", d[6:8])[0] > 0 else 1)
+PY
+}
+
+# route-up — openvpn вызывает это после подъёма туннеля; в окружении лежат
+# foreign_option_N с пушнутыми опциями. Забираем из них dhcp-option DNS.
+# Так же поступают клиенты Windows: серверный DNS становится резолвером клиента,
+# а запросы идут через туннель.
+route_up() {
+    _i=1; _found=""
+    while : ; do
+        eval _v="\${foreign_option_$_i:-}"
+        [ -z "$_v" ] && break
+        case "$_v" in
+            dhcp-option\ DNS\ *) _found="$_found ${_v#dhcp-option DNS }" ;;
+        esac
+        _i=$((_i+1))
+    done
+    _list=$(printf '%s\n' $_found 2>/dev/null \
+        | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | grep -v '^127\.' | sort -u | tr '\n' ' ')
+    _list=$(echo $_list)
+    if [ -z "$_list" ]; then
+        rm -f "$PUSH_DNS_FILE"
+        log "dns: сервер не прислал dhcp-option DNS — остаются локальные резолверы"
+        return 0
+    fi
+    printf '%s\n' $_list > "$PUSH_DNS_FILE"
+    # пушнутый DNS должен идти В туннель: снимаем /32-маршрут через домашний шлюз,
+    # если его успел поставить protect_resolvers
+    for _ns in $_list; do
+        ip route del "$_ns/32" 2>/dev/null && log "dns: $_ns возвращён в туннель"
+    done
+    log "dns: сервер прислал DNS: $_list (резолвер пойдёт через туннель)"
+    # перехват уже включён — перезапускаем резолвер на новый upstream
+    if dnat_wanted; then
+        dns_down; dns_up
+    fi
+}
+
 dns_up() {
     if [ -f /run/dnsmasq.pid ] && kill -0 "$(cat /run/dnsmasq.pid)" 2>/dev/null \
        && ss -lnuH 2>/dev/null | grep -q ":$DNS_PORT "; then
@@ -479,15 +547,32 @@ dns_up() {
     pkill -f "dnsmasq.*--port=$DNS_PORT" 2>/dev/null || true
     rm -f /run/dnsmasq.pid
     dns_user
+    _up=$(upstream_effective)
+    _srv=""
+    for _s in $_up; do _srv="$_srv --server=$_s"; done
+    # shellcheck disable=SC2086
     dnsmasq --port="$DNS_PORT" --no-resolv --no-hosts --domain-needed --bogus-priv \
-            --server="$DNS_UPSTREAM" --user=dnsres \
+            $_srv --user=dnsres \
             --cache-size=4000 --min-cache-ttl=60 \
             --pid-file=/run/dnsmasq.pid --log-facility="$DATA/dnsmasq.log" \
             --conf-file=/dev/null 2>>"$DATA/dnsmasq.log"
     sleep 1
-    ss -lnuH 2>/dev/null | grep -q ":$DNS_PORT " && { log "dns: слушаю :$DNS_PORT -> $DNS_UPSTREAM"; return 0 ; }
-    set_error "DNS-резолвер не занял порт $DNS_PORT"
-    return 1
+    if ! ss -lnuH 2>/dev/null | grep -q ":$DNS_PORT "; then
+        set_error "DNS-резолвер не занял порт $DNS_PORT"
+        return 1
+    fi
+    log "dns: слушаю :$DNS_PORT -> $_up"
+    # пушнутый сервером DNS может не отвечать (сервер без резолвера) — тогда
+    # откатываемся на публичный, чтобы приложения не остались без имён
+    if [ -n "$(push_dns)" ] && ! dns_probe_port; then
+        set_warn "DNS сервера ($_up) не ответил — резолвер переключён на $DNS_UPSTREAM"
+        log "dns: пушнутый $_up не ответил, откат на $DNS_UPSTREAM"
+        dns_down
+        mv "$PUSH_DNS_FILE" "$PUSH_DNS_FILE.unusable" 2>/dev/null || true
+        dns_up
+        return 0
+    fi
+    return 0
 }
 
 dns_down() { [ -f /run/dnsmasq.pid ] && kill "$(cat /run/dnsmasq.pid)" 2>/dev/null; rm -f /run/dnsmasq.pid ; }
@@ -687,6 +772,12 @@ stop_tunnel() { # снять всё, что относится к туннелю
     dnat_off
     tunnel_dns_off
     unprotect_resolvers
+    # пушнутый сервером DNS живёт только пока жив туннель
+    if [ -n "$(push_dns)" ]; then
+        rm -f "$PUSH_DNS_FILE"
+        if dnat_wanted; then dns_down; dns_up; fi
+        log "dns: пушнутый DNS забыт, резолвер вернулся на $DNS_UPSTREAM"
+    fi
     clear_warn
 }
 
@@ -885,7 +976,8 @@ status() {
         wg)   echo "wg0: $(wg show "$WG0" 2>/dev/null | head -3 | tr '\n' ' ')" ;;
     esac
     echo "routes: $(ip -4 route show dev "$(tun_dev)" 2>/dev/null | wc -l)"
-    echo "dns: $(ss -lnuH 2>/dev/null | grep -c ":$DNS_PORT ") -> $DNS_UPSTREAM (перехват: $(dnat_wanted && echo yes || echo no))"
+    echo "dns: $(ss -lnuH 2>/dev/null | grep -c ":$DNS_PORT ") -> $(upstream_effective) (перехват: $(dnat_wanted && echo yes || echo no))"
+    _pd=$(push_dns); echo "dns_push: ${_pd:-none}"
     echo "tunnel_dns: $(cat "$STATE/tunnel_dns" 2>/dev/null || echo none) -> правило $(iptables -t nat -S OUTPUT 2>/dev/null | grep -c VPN_DNS)"
     echo "lan_access: $(lan_access_wanted && echo yes || echo no)"
     lan_info; echo "lan: $LAN_IP/$LAN_IF/$LAN_GW net=$LAN_NET"
@@ -937,5 +1029,6 @@ case "${1:-up}" in
                      *)    echo "usage: net.sh aux up <id>|off <id>|list"; exit 2 ;;
                  esac ;;
     status)      status ;;
+    route-up)    route_up ;;
     *)           echo "usage: net.sh connect <id>|disconnect|resume|up|down|watch|aux up|off <id>|aux list|dns on|off|lan on|off|status"; exit 2 ;;
 esac

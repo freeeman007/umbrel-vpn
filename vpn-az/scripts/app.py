@@ -20,12 +20,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.7.7"
+VERSION = "3.7.8"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
 PROFILES = os.path.join(DATA, "profiles")
 STATE = os.path.join(DATA, "state")
+# резолвер по умолчанию: используется, если сервер не прислал dhcp-option DNS
+DNS_UPSTREAM = os.environ.get("AZ_DNS_UPSTREAM", "1.1.1.1")
 DNS_PORT = os.environ.get("DNS_PORT", "5399")
 PASSWORD = (os.environ.get("APP_PASSWORD") or "").strip()
 MAX_BODY = 8 * 1024 * 1024
@@ -545,7 +547,10 @@ def status():
             "peers": wg_peers() if dev == "wg0" else [],
         },
         "dns": {"port": DNS_PORT, "listening": dns_listening(),
-                "override": os.path.exists(os.path.join(STATE, "dns_on"))},
+                "override": os.path.exists(os.path.join(STATE, "dns_on")),
+                # DNS, присланный сервером пушем (dhcp-option DNS): он же upstream резолвера
+                "push": read(os.path.join(STATE, "push_dns")).split(),
+                "upstream": read(os.path.join(STATE, "push_dns")).split() or [DNS_UPSTREAM]},
         "autostart": os.path.exists(os.path.join(STATE, "autostart")),
         "warn": state("warn"),
         "lan": {"nat": os.path.exists(os.path.join(STATE, "lan_access"))},
@@ -1277,6 +1282,16 @@ function render(){
   const wd=document.getElementById('warn');
   if(S.warn){ wd.style.display='block'; wd.textContent=S.warn; } else { wd.style.display='none'; }
   document.getElementById('swdns').className='sw'+(S.dns&&S.dns.override?' on':'');
+  // подсказка к перехвату DNS: показываем, кого реально спрашивает резолвер
+  (function(){
+    var q=document.querySelector('[data-tip^="Все запросы на порт 53"]');
+    if(!q) return;
+    var up=(S.dns&&S.dns.upstream||[]).join(', ')||'1.1.1.1';
+    var push=(S.dns&&S.dns.push||[]).length;
+    q.setAttribute('data-tip', push
+      ? 'Все запросы на порт 53 (UDP и TCP) от приложений Umbrel уходят в локальный резолвер Umbrel, а он спрашивает DNS, который прислал VPN-сервер ('+up+'). Эти запросы идут через туннель, поэтому подмены DNS у провайдера нет. Если сервер не присылает DNS, резолвер спрашивает публичный. DoH/DoT (порты 443 и 853) не трогает.'
+      : 'Все запросы на порт 53 (UDP и TCP) от приложений Umbrel уходят в локальный резолвер Umbrel, а он спрашивает '+up+' напрямую, мимо туннеля. Спасает, когда VPN-сервер перехватывает DNS и отдаёт адреса, по которым ничего не открывается. DoH/DoT (порты 443 и 853) не трогает.');
+  })();
   document.getElementById('swauto').className='sw'+(S.autostart?' on':'');
   document.getElementById('swlan').className='sw'+(S.lan&&S.lan.nat?' on':'');
   document.getElementById('swtg').className='sw'+(S.tg&&S.tg.enabled?' on':'');
