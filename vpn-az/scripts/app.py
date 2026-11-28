@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.10.2"
+VERSION = "3.11.0"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1084,6 +1084,9 @@ background:#12161d;margin-bottom:6px;font-size:13px;cursor:pointer}
   background:#161b23;border:1px solid #262e3a;color:#98a4b6;white-space:nowrap}
 .chip.more{cursor:pointer;color:#6fb2e0;border-color:#24384c;background:#111a23}
 .chip.more:hover{background:#16222e}
+/* инструменты диагностики */
+.diagbts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 2px}
+.diagbts button{flex:1 1 auto;min-width:96px;margin:0}
 .badge{font-size:11px;padding:2px 7px;border-radius:7px;background:#20262f;color:#8a94a6}
 .badge.ok{background:#14301f;color:#5fdc94}
 .badge.bad{background:#331c1c;color:#e08585}
@@ -1274,8 +1277,18 @@ transition:opacity .13s ease,transform .13s ease,visibility .13s}
   <pre id="tgout"></pre>
 </dialog>
 
-<dialog id="dlg"><h2 id="dlgt">Журнал</h2><pre id="diagout">загрузка…</pre>
-<button class="ghost" onclick="document.getElementById('dlg').close()">Закрыть</button></dialog>
+<dialog id="dlg"><h2 id="dlgt">Диагностика</h2>
+  <label>Адрес для проверки</label>
+  <input type="text" id="dgt" placeholder="например 1.1.1.1, openrouter.ai" autocomplete="off" spellcheck="false">
+  <div class="diagbts">
+    <button class="ghost" onclick="drun('ping')">Ping</button>
+    <button class="ghost" onclick="drun('trace')">Трассировка</button>
+    <button class="ghost" onclick="drun('dns')">DNS</button>
+    <button class="ghost" onclick="drun('http')">HTTP</button>
+  </div>
+  <pre id="diagout">журнал загружается…</pre>
+  <button class="ghost" style="margin-top:8px" onclick="diagLog()">Обновить журнал</button>
+  <button class="ghost" style="margin-top:8px" onclick="document.getElementById('dlg').close()">Закрыть</button></dialog>
 
 <script>
 let S={}, busy=false;
@@ -1415,6 +1428,10 @@ function tunNets(routes){
     return x && x.indexOf(':')<0 && x.indexOf('10.28.')!==0 && x.indexOf('10.29.')!==0;
   });
 }
+// какие туннели развёрнуты вручную: панель перерисовывается каждые 3 с,
+// поэтому состояние живёт здесь, а не в DOM
+var TUN_OPEN={};
+
 function renderAux(){
   const box=document.getElementById('tunrows'), empty=document.getElementById('tunempty');
   if(!box||!empty) return;
@@ -1433,13 +1450,13 @@ function renderAux(){
     if(!val) return '';
     return '<span>'+esc(label)+' <b'+(cls?' class="'+cls+'"':'')+'>'+esc(val)+'</b></span>';
   }
-  function chipsHTML(nets, limit){
+  function chipsHTML(nets, limit, open){
     if(!nets.length) return '<div class="chips"><span class="chip" style="color:#5c6675">маршрутов нет</span></div>';
-    const shown=nets.slice(0,limit||12);
+    const lim=limit||12;
+    const shown=open?nets:nets.slice(0,lim);
     let h='<div class="chips">'+shown.map(function(n){return '<span class="chip">'+esc(n)+'</span>';}).join('');
-    if(nets.length>shown.length){
-      h+='<span class="chip more" data-more="1">+'+(nets.length-shown.length)+' ещё</span>';
-    }
+    if(open && nets.length>lim) h+='<span class="chip more" data-less="1">свернуть</span>';
+    else if(nets.length>shown.length) h+='<span class="chip more" data-more="1">+'+(nets.length-shown.length)+' ещё</span>';
     return h+'</div>';
   }
 
@@ -1458,13 +1475,21 @@ function renderAux(){
         kv('маршрутов', String((a.routes||[]).length))+
         kv('DNS', dns.length?dns.join(', '):'')+
       '</div>'+
-      chipsHTML(nets);
-    // «+N ещё» разворачивает все маршруты этого туннеля
+      chipsHTML(nets, 12, !!TUN_OPEN[a.id]);
+    // разворот/сворачивание держится в TUN_OPEN и переживает автообновление панели
     const more=d.querySelector('[data-more]');
     if(more) more.addEventListener('click',function(e){
       e.stopPropagation();
-      const box2=d.querySelector('.chips');
-      box2.innerHTML=nets.map(function(n){return '<span class="chip">'+esc(n)+'</span>';}).join('');
+      TUN_OPEN[a.id]=true;
+      d.querySelector('.chips').outerHTML=chipsHTML(nets, 12, true);
+      const less=d.querySelector('[data-less]');
+      if(less) less.addEventListener('click',function(ev){
+        ev.stopPropagation(); TUN_OPEN[a.id]=false; renderAux();
+      });
+    });
+    const less=d.querySelector('[data-less]');
+    if(less) less.addEventListener('click',function(ev){
+      ev.stopPropagation(); TUN_OPEN[a.id]=false; renderAux();
     });
     const b=d.querySelector('.tunh .ico');
     if(b) b.addEventListener('click',function(){
@@ -1736,8 +1761,25 @@ async function doImport(){
 }
 async function diag(){
   document.getElementById('dlg').showModal();
+  const t=document.getElementById('dgt');
+  if(t && !t.value) t.value='1.1.1.1';
+  diagLog();
+}
+async function diagLog(){
   const o=document.getElementById('diagout'); o.textContent='…';
   const j=await api('/api/diag'); o.textContent=j.diag||'нет данных';
+}
+// пинг, трассировка, резолв и HTTP-проверка прямо из панели: выполняет приложение
+async function drun(tool){
+  const el=document.getElementById('dgt');
+  const target=(el&&el.value||'').trim();
+  const o=document.getElementById('diagout');
+  if(!target){ o.textContent='Укажи адрес: домен или IP.'; return; }
+  o.textContent='выполняю '+tool+' '+target+' …';
+  const r=await api('/api/diag_run',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({tool:tool,target:target})});
+  o.textContent=(r&&(r.out||r.error))||'нет ответа';
+  o.scrollTop=0;
 }
 // пояснения к функциям: на десктопе показываются при наведении (CSS :hover),
 // на тач-экранах наведения нет — включаем по тапу, закрываем по тапу мимо или Esc
@@ -1807,6 +1849,39 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, json.dumps({"error": "auth"}))
         if u.path == "/api/status":
             return self._send(200, json.dumps(status(), ensure_ascii=False))
+        if u.path == "/api/diag_run":
+            try:
+                o = json.loads(body.decode() or "{}")
+            except Exception:  # noqa: BLE001
+                o = {}
+            tool = str(o.get("tool") or "")
+            target = str(o.get("target") or "").strip()
+            # только буквы/цифры/точка/дефис/двоеточие — никакой оболочки в аргументе
+            if tool not in ("ping", "trace", "dns", "http"):
+                return self._send(400, json.dumps({"error": "неизвестный инструмент"}))
+            if not re.match(r"^[A-Za-z0-9._:\-]{1,253}$", target):
+                return self._send(400, json.dumps(
+                    {"error": "адрес не похож на домен или IP"}, ensure_ascii=False))
+            tgt = target
+            if tool == "ping":
+                cmd = "ping -c 4 -W 3 %s 2>&1" % tgt
+            elif tool == "trace":
+                cmd = ("if command -v traceroute >/dev/null 2>&1; then "
+                       "traceroute -n -w 2 -q 1 -m 15 %s 2>&1; "
+                       "else echo 'traceroute не установлен в образе'; fi" % tgt)
+            elif tool == "dns":
+                cmd = ("echo '== резолвер, который использует приложение =='; "
+                       "nslookup %s 2>&1; echo; echo '== DNS сервера (10.29.0.1) =='; "
+                       "nslookup %s 10.29.0.1 2>&1" % (tgt, tgt))
+            else:
+                cmd = ("curl -sS -o /dev/null --max-time 12 "
+                       "-w 'код %{http_code} · время %{time_total} c · адрес %{remote_ip}\n' "
+                       "https://%s 2>&1" % tgt)
+            out = sh(cmd, timeout=75)
+            if len(out) > 6000:
+                out = out[:6000] + "\n… (обрезано)"
+            return self._send(200, json.dumps({"out": out}, ensure_ascii=False))
+
         if u.path == "/api/diag":
             script = ("sh %s status 2>&1; echo '--- tun ---'; ls -l /dev/net/tun 2>&1; "
                       "echo '--- ovpn.log ---'; tail -16 %s/ovpn.log 2>&1; "

@@ -1172,7 +1172,7 @@ case "${1:-up}" in
                      apk update >>"$DATA/apk.log" 2>&1
                      apk fetch --recursive --no-progress -o "$DATA/apk-cache" \
                          openvpn wireguard-tools iptables iproute2 dnsmasq python3 curl \
-                         ca-certificates musl-utils                          && touch "$STATE/apk_cache_full"                          && log "prefetch: пакеты скачаны в /data/apk-cache ($(ls "$DATA/apk-cache" | wc -l) файлов)"
+                         ca-certificates musl-utils traceroute                          && touch "$STATE/apk_cache_full"                          && log "prefetch: пакеты скачаны в /data/apk-cache ($(ls "$DATA/apk-cache" | wc -l) файлов)"
                  ) >>"$DATA/apk.log" 2>&1 &
                  log "prefetch: скачивание пакетов запущено в фоне" ;;
     status)      status ;;

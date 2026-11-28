@@ -9,7 +9,7 @@ log() { echo "$(date -u +%FT%TZ) boot: $*" ; }
 # зеркала: сначала тег релиза в jsDelivr (кэш тегов иммутабельный, поэтому не бывает
 # устаревших скриптов), затем raw.githubusercontent как запас. @main не использовать:
 # jsDelivr держит кэш ветки часами и app.py приезжает старый.
-MIRRORS="https://cdn.jsdelivr.net/gh/freeeman007/umbrel-vpn@v3.10.2/vpn-az/scripts
+MIRRORS="https://cdn.jsdelivr.net/gh/freeeman007/umbrel-vpn@v3.11.0/vpn-az/scripts
 https://raw.githubusercontent.com/freeeman007/umbrel-vpn/main/vpn-az/scripts"
 
 mkdir -p "$DATA" "$DATA/profiles" "$DATA/state"
@@ -81,7 +81,7 @@ if apk_want python3; then
     apk_install python3 ca-certificates curl || log "python3 не установился — панель не поднимется"
 fi
 if apk_want openvpn dnsmasq iptables ip; then
-    apk_install openvpn wireguard-tools iptables iproute2 dnsmasq musl-utils || \
+    apk_install openvpn wireguard-tools iptables iproute2 dnsmasq musl-utils traceroute || \
         log "часть пакетов не установилась — сеть поднимется не полностью"
 fi
 
