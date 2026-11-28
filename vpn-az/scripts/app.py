@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.11.2"
+VERSION = "3.11.3"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1925,10 +1925,14 @@ class Handler(BaseHTTPRequestHandler):
                        "nslookup %s 2>&1; echo; echo '== DNS сервера (10.29.0.1) =='; "
                        "nslookup %s 10.29.0.1 2>&1" % (tgt, tgt))
             else:
-                # формат curl содержит %{...}, поэтому склеиваем строки, а не %-формат
-                cmd = ("curl -sS -o /dev/null --max-time 12 "
-                       "-w 'код %{http_code} · время %{time_total} c · адрес %{remote_ip}\\n' "
-                       "https://" + tgt + " 2>&1")
+                # формат curl содержит %{...}, поэтому склеиваем строки, а не %-формат.
+                # если в образе нет свежего CA-бандла, повторяем без проверки сертификата
+                # и честно пишем об этом в выводе
+                _w = "-w 'код %{http_code} · время %{time_total} c · адрес %{remote_ip}\\n'"
+                cmd = ("_r=$(curl -sS --max-time 12 -o /dev/null " + _w + " https://" + tgt + " 2>&1); "
+                       "echo \"$_r\"; "
+                       "case \"$_r\" in *'(60)'*|*'000'*) echo '— повтор без проверки TLS —'; "
+                       "curl -skS --max-time 12 -o /dev/null " + _w + " https://" + tgt + " 2>&1 ;; esac")
             out = sh(cmd, timeout=75)
             if len(out) > 6000:
                 out = out[:6000] + "\n… (обрезано)"
