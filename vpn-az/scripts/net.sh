@@ -303,6 +303,27 @@ aux_add()   { mkdir -p "$STATE"; aux_has "$1" || printf '%s\n' "$1" >> "$STATE/a
 aux_del()   { mkdir -p "$STATE"; aux_list 2>/dev/null | grep -Fvx "$1" > "$STATE/aux.tmp"; \
               mv "$STATE/aux.tmp" "$STATE/aux" 2>/dev/null ; }
 aux_clear() { rm -f "$STATE/aux" ; }
+# aux_prune — выкинуть из списка доп. туннели, чьих профилей больше нет на диске.
+# Иначе watch каждые 30 с пишет «пропал — поднимаю» и aux_up падает: профиля нет.
+aux_prune() {
+    [ -f "$STATE/aux" ] || return 0
+    _keep=""
+    _drop=""
+    while IFS= read -r _a; do
+        [ -n "$_a" ] || continue
+        if [ -d "$(prof_dir "$_a")" ]; then
+            _keep="$_keep$_a
+"
+        else
+            _drop="$_drop $_a"
+        fi
+    done <<EOF
+$(aux_list 2>/dev/null)
+EOF
+    [ -z "$_drop" ] && return 0
+    log "aux: убираю из списка профили, которых нет на диске:$_drop"
+    if [ -n "$_keep" ]; then printf '%s' "$_keep" > "$STATE/aux" ; else rm -f "$STATE/aux" ; fi
+}
 aux_ip()    { ip -4 -o addr show dev "$1" 2>/dev/null | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p' | head -1 ; }
 
 # Сервер может прислать redirect-gateway или маршруты 0.0.0.0/1+128.0.0.0/1 даже
@@ -1030,6 +1051,7 @@ watch() {
     fi
     # доп. туннели независимы от основного: держим их и при выключенном VPN
     if [ "$_ph" != connecting ]; then
+        aux_prune
         for _a in $(aux_list 2>/dev/null); do
             [ -n "$_a" ] || continue
             aux_alive "$_a" && continue
