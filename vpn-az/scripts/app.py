@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.10.0"
+VERSION = "3.10.1"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1197,6 +1197,7 @@ transition:opacity .13s ease,transform .13s ease,visibility .13s}
   <button class="primary" onclick="pdSave()">Сохранить</button>
   <button class="ghost" style="margin-top:8px" onclick="pdConnect()">Подключить основным</button>
   <button class="ghost" id="pdauxb" style="margin-top:8px" onclick="pdAux()">Подключить доп. туннелем</button>
+  <button class="ghost" style="margin-top:8px;color:#ff6b6b;border-color:#4a2530" onclick="pdDelete()">Удалить профиль</button>
   <button class="ghost" style="margin-top:8px" onclick="document.getElementById('pdlg').close()">Закрыть</button>
   <pre id="pdout"></pre>
 </dialog>
@@ -1360,8 +1361,7 @@ function render(){
       '<span class="dot"></span><div style="min-width:0"><div class="pname">'+esc(x.name)+'</div>'+
       '<div class="pmeta">'+esc(meta)+'</div></div>'+
       '<div class="acts"><button class="ico" data-act="go" title="Подключить основным">▶</button>'+plus+key+
-      '<button class="ico" data-act="edit" title="Редактировать профиль">&#9998;</button>'+
-      '<button class="ico" data-act="del" title="Удалить">✕</button></div></div>';
+      '<button class="ico" data-act="edit" title="Редактировать профиль">&#9998;</button></div></div>';
   }
   function paintProfiles(boxId, arr, empty){
     const box=document.getElementById(boxId);
@@ -1376,8 +1376,6 @@ function render(){
       });
       el.querySelector('[data-act="edit"]').addEventListener('click',function(e){
         e.stopPropagation(); openProfile(id); });
-      el.querySelector('[data-act="del"]').addEventListener('click',function(e){
-        e.stopPropagation(); del(id); });
       el.querySelector('[data-act="go"]').addEventListener('click',function(e){ e.stopPropagation(); pick(id); });
       const kb=el.querySelector('[data-act="key"]');
       if(kb) kb.addEventListener('click',function(e){ e.stopPropagation(); keyPass(id,(pr&&pr.has_pass)); });
@@ -1640,6 +1638,15 @@ async function refreshIp(){
 async function del(id){
   if(!confirm('Удалить профиль?'))return;
   await api('/api/delete?id='+encodeURIComponent(id),{method:'POST'}); load();
+}
+// удаление живёт только в диалоге редактирования: на карточке случайно не нажать
+async function pdDelete(){
+  if(!PD||!PD.id) return;
+  if(!confirm('Удалить профиль «'+(PD.name||PD.id)+'»? Это необратимо.')) return;
+  const r=await api('/api/delete?id='+encodeURIComponent(PD.id),{method:'POST'});
+  if(r&&r.error){ alert(r.error); return; }
+  document.getElementById('pdlg').close();
+  load();
 }
 async function askRename(id,cur){
   const n=prompt('Название профиля',cur); if(!n)return;
