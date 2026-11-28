@@ -51,6 +51,16 @@ apk_want() {
 # Со 2-й неудачи подменяем зеркало на яндексовское: dl-cdn через ТСПУ часто отдаёт
 # "temporary error (try again later)", и установка затягивается на минуты.
 apk_install() {
+    # зеркало Яндекса по http: dl-cdn недоступен, а https-цепочка зеркала без
+    # свежего CA-бандла не проверяется
+    printf '%s\n%s\n' "http://mirror.yandex.ru/mirrors/alpine/v3.20/main" \
+        "http://mirror.yandex.ru/mirrors/alpine/v3.20/community" > /etc/apk/repositories
+    # полный кэш в /data и поддержка --offline: ставим без сети (её тут и нет,
+    # пока не поднят туннель — а поднимает его это же приложение)
+    if [ -f "$STATE/apk_cache_full" ] && apk --help 2>/dev/null | grep -q -- '--offline'; then
+        timeout 240 apk --offline --cache-dir "$PKG_CACHE" add --no-progress "$@" \
+            >>"$DATA/apk.log" 2>&1 && return 0
+    fi
     _i=0
     while [ "$_i" -lt 4 ]; do
         _i=$((_i+1))

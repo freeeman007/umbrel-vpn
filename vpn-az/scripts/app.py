@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.8.1"
+VERSION = "3.9.0"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -906,6 +906,21 @@ def boot():
         write(os.path.join(STATE, "error"), "подключение было прервано перезапуском — включи заново")
     elif ph == "on" and state("active"):
         threading.Thread(target=lambda: do_connect(state("active")), daemon=True).start()
+
+    # Пакеты apk живут в слое контейнера и исчезают при каждом пересоздании, а без
+    # туннеля у приложения НЕТ интернета (host-сеть, ТСПУ) — установка при старте
+    # висит минутами, и приложение выглядит «не поднялось». Один раз, пока туннель
+    # поднят, скачиваем полный набор в /data/apk-cache; дальше старт идёт офлайн.
+    def _prefetch_cache():
+        if os.path.exists(os.path.join(STATE, "apk_cache_full")):
+            return
+        for _ in range(180):
+            if phase() == "on":
+                net("prefetch", timeout=90)
+                return
+            time.sleep(10)
+
+    threading.Thread(target=_prefetch_cache, daemon=True).start()
 
 
 # ----------------------------------------------------------------- иконки PWA
@@ -2078,3 +2093,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+# 3.8.2: перезапуск статус-сервера после правки net.sh (однократный прогрев кэша пакетов)
+
+# nudge

@@ -1135,6 +1135,24 @@ case "${1:-up}" in
                            done ;;
                      *)    echo "usage: net.sh aux up <id>|off <id>|list"; exit 2 ;;
                  esac ;;
+    prefetch)    # полностью скачать пакеты в /data/apk-cache: приложение живёт в host-сети,
+                 # и без туннеля у него нет интернета — ставиться при старте ему нечем.
+                 # Делается один раз, когда сеть есть, дальше install идёт офлайн из кэша.
+                 mkdir -p "$DATA/apk-cache" "$STATE"
+                 (
+                     export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+                     # dl-cdn из РФ не открывается, а TLS до зеркала Яндекса валится без
+                     # свежего CA-бандла — берём его по http (пакеты всё равно проверяются
+                     # по подписи ключами alpine)
+                     printf '%s\n%s\n' \
+                         "http://mirror.yandex.ru/mirrors/alpine/v3.20/main" \
+                         "http://mirror.yandex.ru/mirrors/alpine/v3.20/community" > /etc/apk/repositories
+                     apk update >>"$DATA/apk.log" 2>&1
+                     apk fetch --recursive --no-progress -o "$DATA/apk-cache" \
+                         openvpn wireguard-tools iptables iproute2 dnsmasq python3 curl \
+                         ca-certificates musl-utils                          && touch "$STATE/apk_cache_full"                          && log "prefetch: пакеты скачаны в /data/apk-cache ($(ls "$DATA/apk-cache" | wc -l) файлов)"
+                 ) >>"$DATA/apk.log" 2>&1 &
+                 log "prefetch: скачивание пакетов запущено в фоне" ;;
     status)      status ;;
     route-up)    route_up ;;
     *)           echo "usage: net.sh connect <id>|disconnect|resume|up|down|watch|aux up|off <id>|aux list|dns on|off|lan on|off|status|panic"; exit 2 ;;
