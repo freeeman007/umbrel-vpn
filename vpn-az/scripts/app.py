@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.7.8"
+VERSION = "3.7.9"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -78,6 +78,23 @@ def write(p, s):
         os.chmod(p, 0o600)
     except OSError:
         pass
+
+
+def host_resolvers():
+    """Резолверы, прописанные на хосте Umbrel: к ним приложения возвращаются,
+    когда VPN выключен или сервер не прислал свой DNS."""
+    rc = "/host-resolv.conf" if os.path.exists("/host-resolv.conf") else "/etc/resolv.conf"
+    out = []
+    try:
+        with open(rc, errors="ignore") as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 2 and p[0] == "nameserver" and p[1][:1].isdigit() \
+                        and p[1] != "127.0.0.0":
+                    out.append(p[1])
+    except OSError:
+        pass
+    return out or [DNS_UPSTREAM]
 
 
 def api_token():
@@ -550,7 +567,8 @@ def status():
                 "override": os.path.exists(os.path.join(STATE, "dns_on")),
                 # DNS, присланный сервером пушем (dhcp-option DNS): он же upstream резолвера
                 "push": read(os.path.join(STATE, "push_dns")).split(),
-                "upstream": read(os.path.join(STATE, "push_dns")).split() or [DNS_UPSTREAM]},
+                "host": host_resolvers(),
+                "upstream": read(os.path.join(STATE, "push_dns")).split() or host_resolvers()},
         "autostart": os.path.exists(os.path.join(STATE, "autostart")),
         "warn": state("warn"),
         "lan": {"nat": os.path.exists(os.path.join(STATE, "lan_access"))},
@@ -1135,7 +1153,7 @@ transition:opacity .13s ease,transform .13s ease,visibility .13s}
 
 <div class="sec">Сервис</div>
 <div class="card">
-  <div class="row"><span class="k kw"><span>Перехват DNS всех приложений</span><span class="q" tabindex="0" role="button" aria-label="Пояснение: перехват DNS" data-tip="Все запросы на порт 53 (UDP и TCP) от приложений Umbrel уходят в локальный резолвер Umbrel, а он спрашивает 1.1.1.1 напрямую, мимо туннеля. Спасает, когда VPN-сервер перехватывает DNS и отдаёт адреса, по которым ничего не открывается. DoH/DoT (порты 443 и 853) не трогает.">?</span></span><div class="sw" id="swdns" onclick="setOpt('dns')"></div></div>
+  <div class="row"><span class="k kw"><span>Перехват DNS всех приложений</span><span class="q" tabindex="0" role="button" aria-label="Пояснение: перехват DNS" data-tip="Пока переключатель включён, все DNS-запросы приложений Umbrel (порт 53, UDP и TCP) идут в DNS, который прислал VPN-сервер, — то есть через туннель. Выключен — приложения спрашивают резолверы хоста. DoH/DoT (порты 443 и 853) не трогает. Без VPN перехват не активен.">?</span></span><div class="sw" id="swdns" onclick="setOpt('dns')"></div></div>
   <div class="row"><span class="k kw"><span>Автоподключение при старте</span><span class="q" tabindex="0" role="button" aria-label="Пояснение: автоподключение при старте" data-tip="Поднимать выбранный профиль сам после перезагрузки Umbrel или перезапуска приложения. Туннель, выключенный вручную, сам не включится.">?</span></span><span style="display:flex;align-items:center;gap:10px"><button class="mini" title="Что поднимать при старте" onclick="asOpen()">&#9881;</button><div class="sw" id="swauto" onclick="setOpt('auto')"></div></span></div>
   <div class="row"><span class="k kw"><span>NAT в домашнюю сеть</span><span class="q" tabindex="0" role="button" aria-label="Пояснение: NAT в домашнюю сеть" data-tip="Маскарад для клиентов VPN в локальную сеть этого Umbrel: телефон из VPN сможет зайти на NAS, принтер, веб-морду роутера. Маршрут к локальной подсети клиент должен знать сам — её актуальное значение приходит в уведомлении Telegram, строка LAN.">?</span></span><div class="sw" id="swlan" onclick="setOpt('lan')"></div></div>
   <div class="row"><span class="k kw"><span>Уведомления в Telegram</span><span class="q" tabindex="0" role="button" aria-label="Пояснение: уведомления в Telegram" data-tip="После подключения и после запуска сервера присылает в Telegram адрес в туннеле, LAN-адрес, внешний IP и ссылки на все приложения Umbrel — по ним видно, куда заходить с телефона. Одинаковые адреса дважды не отправляются.">?</span></span><span style="display:flex;align-items:center;gap:10px"><button class="mini" title="Настройки уведомлений" onclick="tgSetup()">&#9881;</button><div class="sw" id="swtg" onclick="setOpt('tg')"></div></span></div>
@@ -1284,13 +1302,15 @@ function render(){
   document.getElementById('swdns').className='sw'+(S.dns&&S.dns.override?' on':'');
   // подсказка к перехвату DNS: показываем, кого реально спрашивает резолвер
   (function(){
-    var q=document.querySelector('[data-tip^="Все запросы на порт 53"]');
+    var q=document.querySelector('[data-tip^="Пока переключатель включён"]');
     if(!q) return;
-    var up=(S.dns&&S.dns.upstream||[]).join(', ')||'1.1.1.1';
-    var push=(S.dns&&S.dns.push||[]).length;
-    q.setAttribute('data-tip', push
-      ? 'Все запросы на порт 53 (UDP и TCP) от приложений Umbrel уходят в локальный резолвер Umbrel, а он спрашивает DNS, который прислал VPN-сервер ('+up+'). Эти запросы идут через туннель, поэтому подмены DNS у провайдера нет. Если сервер не присылает DNS, резолвер спрашивает публичный. DoH/DoT (порты 443 и 853) не трогает.'
-      : 'Все запросы на порт 53 (UDP и TCP) от приложений Umbrel уходят в локальный резолвер Umbrel, а он спрашивает '+up+' напрямую, мимо туннеля. Спасает, когда VPN-сервер перехватывает DNS и отдаёт адреса, по которым ничего не открывается. DoH/DoT (порты 443 и 853) не трогает.');
+    var d=S.dns||{}, up=(d.upstream||[]).join(', ')||'—', host=(d.host||[]).join(', ')||'—';
+    var on=!!d.override, push=(d.push||[]).length>0, tun=!!(S.tunnel&&S.tunnel.alive);
+    var tip;
+    if(!on) tip='Выключено: приложения Umbrel спрашивают DNS хоста ('+host+'). VPN на DNS не влияет.';
+    else if(push&&tun) tip='Включено: все запросы на порт 53 (UDP и TCP) от приложений Umbrel идут в локальный резолвер, а он спрашивает DNS VPN-сервера ('+up+'). Запросы идут через туннель, подмены DNS у провайдера нет. DoH/DoT (порты 443 и 853) не трогает.';
+    else tip='Включено, но сейчас не действует: туннель не поднят или сервер не прислал свой DNS. Приложения спрашивают DNS хоста ('+host+'). Перехват включится сам при подключении.';
+    q.setAttribute('data-tip', tip);
   })();
   document.getElementById('swauto').className='sw'+(S.autostart?' on':'');
   document.getElementById('swlan').className='sw'+(S.lan&&S.lan.nat?' on':'');

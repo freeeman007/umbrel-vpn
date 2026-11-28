@@ -8,12 +8,14 @@ log() { echo "$(date -u +%FT%TZ) boot: $*" ; }
 # зеркала: сначала тег релиза в jsDelivr (кэш тегов иммутабельный, поэтому не бывает
 # устаревших скриптов), затем raw.githubusercontent как запас. @main не использовать:
 # jsDelivr держит кэш ветки часами и app.py приезжает старый.
-MIRRORS="https://cdn.jsdelivr.net/gh/freeeman007/umbrel-vpn@v3.7.8/vpn-az/scripts
+MIRRORS="https://cdn.jsdelivr.net/gh/freeeman007/umbrel-vpn@v3.7.9/vpn-az/scripts
 https://raw.githubusercontent.com/freeeman007/umbrel-vpn/main/vpn-az/scripts"
 
 mkdir -p "$DATA" "$DATA/profiles" "$DATA/state"
 
-trap 'log "остановка — снимаю туннель и перехват DNS (намерение включения сохраняю)"; sh "$DATA/net.sh" stop 2>/dev/null; sh "$DATA/net.sh" dns off 2>/dev/null; exit 0' TERM INT
+# На остановке снимаем туннель и перехват, но НЕ трогаем выбор пользователя:
+# флаг dns_on остаётся, иначе тумблер «перехват» сам выключался бы при рестарте.
+trap 'log "остановка — снимаю туннель и перехват DNS (намерение включения сохраняю)"; sh "$DATA/net.sh" stop 2>/dev/null; exit 0' TERM INT
 
 # /dev/net/tun может отсутствовать до загрузки модуля tun
 if [ ! -e /dev/net/tun ]; then
