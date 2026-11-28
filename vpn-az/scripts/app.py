@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.9.2"
+VERSION = "3.9.3"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1984,6 +1984,14 @@ class Handler(BaseHTTPRequestHandler):
                         if os.path.exists(p):
                             os.remove(p)
                     write(os.path.join(STATE, "phase"), "off")
+                # профиль мог быть помечен как доп. туннель: снимаем его из списка
+                # ДО удаления каталога. Иначе в state/aux остаётся запись, и watch
+                # каждые 30 с пытается поднять уже удалённый конфиг («не поднялся»).
+                net("aux", "off", pid, timeout=60)
+                for f in ("full_" + pid, "ovpnx.%s.pid" % pid):
+                    _p = os.path.join(STATE, f)
+                    if os.path.exists(_p):
+                        os.remove(_p)
                 shutil.rmtree(profile_dir(pid), ignore_errors=True)
                 return self._send(200, json.dumps({"ok": True}))
             return self._send(404, json.dumps({"error": "нет такого профиля"}))
