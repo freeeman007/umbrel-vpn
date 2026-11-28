@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.11.0"
+VERSION = "3.11.1"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1849,39 +1849,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, json.dumps({"error": "auth"}))
         if u.path == "/api/status":
             return self._send(200, json.dumps(status(), ensure_ascii=False))
-        if u.path == "/api/diag_run":
-            try:
-                o = json.loads(body.decode() or "{}")
-            except Exception:  # noqa: BLE001
-                o = {}
-            tool = str(o.get("tool") or "")
-            target = str(o.get("target") or "").strip()
-            # только буквы/цифры/точка/дефис/двоеточие — никакой оболочки в аргументе
-            if tool not in ("ping", "trace", "dns", "http"):
-                return self._send(400, json.dumps({"error": "неизвестный инструмент"}))
-            if not re.match(r"^[A-Za-z0-9._:\-]{1,253}$", target):
-                return self._send(400, json.dumps(
-                    {"error": "адрес не похож на домен или IP"}, ensure_ascii=False))
-            tgt = target
-            if tool == "ping":
-                cmd = "ping -c 4 -W 3 %s 2>&1" % tgt
-            elif tool == "trace":
-                cmd = ("if command -v traceroute >/dev/null 2>&1; then "
-                       "traceroute -n -w 2 -q 1 -m 15 %s 2>&1; "
-                       "else echo 'traceroute не установлен в образе'; fi" % tgt)
-            elif tool == "dns":
-                cmd = ("echo '== резолвер, который использует приложение =='; "
-                       "nslookup %s 2>&1; echo; echo '== DNS сервера (10.29.0.1) =='; "
-                       "nslookup %s 10.29.0.1 2>&1" % (tgt, tgt))
-            else:
-                cmd = ("curl -sS -o /dev/null --max-time 12 "
-                       "-w 'код %{http_code} · время %{time_total} c · адрес %{remote_ip}\n' "
-                       "https://%s 2>&1" % tgt)
-            out = sh(cmd, timeout=75)
-            if len(out) > 6000:
-                out = out[:6000] + "\n… (обрезано)"
-            return self._send(200, json.dumps({"out": out}, ensure_ascii=False))
-
         if u.path == "/api/diag":
             script = ("sh %s status 2>&1; echo '--- tun ---'; ls -l /dev/net/tun 2>&1; "
                       "echo '--- ovpn.log ---'; tail -16 %s/ovpn.log 2>&1; "
@@ -1932,6 +1899,39 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"error": str(e)}, ensure_ascii=False))
             return self._send(200, json.dumps({"ok": True, "profile": profile(pid),
                                                "warnings": warnings}, ensure_ascii=False))
+
+        if u.path == "/api/diag_run":
+            try:
+                o = json.loads(body.decode() or "{}")
+            except Exception:  # noqa: BLE001
+                o = {}
+            tool = str(o.get("tool") or "")
+            target = str(o.get("target") or "").strip()
+            # только буквы/цифры/точка/дефис/двоеточие — никакой оболочки в аргументе
+            if tool not in ("ping", "trace", "dns", "http"):
+                return self._send(400, json.dumps({"error": "неизвестный инструмент"}))
+            if not re.match(r"^[A-Za-z0-9._:\-]{1,253}$", target):
+                return self._send(400, json.dumps(
+                    {"error": "адрес не похож на домен или IP"}, ensure_ascii=False))
+            tgt = target
+            if tool == "ping":
+                cmd = "ping -c 4 -W 3 %s 2>&1" % tgt
+            elif tool == "trace":
+                cmd = ("if command -v traceroute >/dev/null 2>&1; then "
+                       "traceroute -n -w 2 -q 1 -m 15 %s 2>&1; "
+                       "else echo 'traceroute не установлен в образе'; fi" % tgt)
+            elif tool == "dns":
+                cmd = ("echo '== резолвер, который использует приложение =='; "
+                       "nslookup %s 2>&1; echo; echo '== DNS сервера (10.29.0.1) =='; "
+                       "nslookup %s 10.29.0.1 2>&1" % (tgt, tgt))
+            else:
+                cmd = ("curl -sS -o /dev/null --max-time 12 "
+                       "-w 'код %{http_code} · время %{time_total} c · адрес %{remote_ip}\n' "
+                       "https://%s 2>&1" % tgt)
+            out = sh(cmd, timeout=75)
+            if len(out) > 6000:
+                out = out[:6000] + "\n… (обрезано)"
+            return self._send(200, json.dumps({"out": out}, ensure_ascii=False))
 
         if u.path == "/api/connect":
             pid = (q.get("id") or [""])[0]
