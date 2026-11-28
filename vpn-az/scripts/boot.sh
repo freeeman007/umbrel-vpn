@@ -8,14 +8,16 @@ log() { echo "$(date -u +%FT%TZ) boot: $*" ; }
 # зеркала: сначала тег релиза в jsDelivr (кэш тегов иммутабельный, поэтому не бывает
 # устаревших скриптов), затем raw.githubusercontent как запас. @main не использовать:
 # jsDelivr держит кэш ветки часами и app.py приезжает старый.
-MIRRORS="https://cdn.jsdelivr.net/gh/freeeman007/umbrel-vpn@v3.7.9/vpn-az/scripts
+MIRRORS="https://cdn.jsdelivr.net/gh/freeeman007/umbrel-vpn@v3.8.0/vpn-az/scripts
 https://raw.githubusercontent.com/freeeman007/umbrel-vpn/main/vpn-az/scripts"
 
 mkdir -p "$DATA" "$DATA/profiles" "$DATA/state"
 
-# На остановке снимаем туннель и перехват, но НЕ трогаем выбор пользователя:
-# флаг dns_on остаётся, иначе тумблер «перехват» сам выключался бы при рестарте.
-trap 'log "остановка — снимаю туннель и перехват DNS (намерение включения сохраняю)"; sh "$DATA/net.sh" stop 2>/dev/null; exit 0' TERM INT
+# На остановке снимаем туннель и перехват быстро (panic: без ожиданий), но НЕ трогаем
+# выбор пользователя: флаг dns_on остаётся, иначе тумблер сам выключался бы при рестарте.
+# Медленный stop тут нельзя: docker по grace period бьёт SIGKILL, правила DNAT остаются
+# в netns хоста, и новый контейнер стартует без DNS (apk add висит → приложение не поднялось).
+trap 'log "остановка — снимаю туннель и перехват DNS (намерение включения сохраняю)"; sh "$DATA/net.sh" panic 2>/dev/null; exit 0' TERM INT
 
 # /dev/net/tun может отсутствовать до загрузки модуля tun
 if [ ! -e /dev/net/tun ]; then
@@ -24,10 +26,24 @@ if [ ! -e /dev/net/tun ]; then
     log "создан узел /dev/net/tun"
 fi
 
+log "уборка следов прошлой сессии"
+# ВАЖНО: делать это ДО apk add. Правила DNAT, оставшиеся в netns хоста от прошлого
+# контейнера, уводят :53 на мёртвый резолвер — apk не скачивает индекс, старт висит,
+# и приложение «не поднимается» до перезагрузки всего сервера.
+if [ -f "$DATA/net.sh" ]; then
+    sh "$DATA/net.sh" guard >>"$DATA/net.log" 2>&1 || true
+fi
+
 log "установка пакетов"
 PKGS="openvpn wireguard-tools iptables iproute2 dnsmasq python3 curl ca-certificates musl-utils"
-apk add --no-cache $PKGS >>"$DATA/apk.log" 2>&1 || { apk update >>"$DATA/apk.log" 2>&1; \
-    apk add --no-cache $PKGS >>"$DATA/apk.log" 2>&1; }
+# повторная установка не нужна, если всё уже есть (рестарт контейнера сохраняет пакеты),
+# а если DNS всё же сломан — не висим на apk бесконечно
+if ! command -v openvpn >/dev/null 2>&1 || ! command -v dnsmasq >/dev/null 2>&1 \
+   || ! command -v python3 >/dev/null 2>&1; then
+    timeout 120 apk add --no-cache $PKGS >>"$DATA/apk.log" 2>&1 || { \
+        timeout 60 apk update >>"$DATA/apk.log" 2>&1; \
+        timeout 120 apk add --no-cache $PKGS >>"$DATA/apk.log" 2>&1; }
+fi
 
 # fetch <имя> <минимальный размер> — скачать с зеркал, сохранить рабочую копию
 # 3.2.0: ретраи + диагностика. Если проверка TLS не проходит (нет CA-бандла в образе),

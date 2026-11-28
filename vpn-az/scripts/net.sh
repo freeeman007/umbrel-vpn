@@ -1075,22 +1075,49 @@ case "${1:-up}" in
     stop)        # снять туннель, но СОХРАНИТЬ намерение: для trap при остановке контейнера,
                  # чтобы после старта resume поднял профиль обратно
                  stop_tunnel; dns_down; set_phase off ;;
+    panic)       # аварийная уборка на SIGTERM: только быстрые операции, без ожиданий.
+                 # Нужна, чтобы уложиться в grace period docker и не оставить в netns
+                 # хоста DNAT на мёртвый резолвер (иначе следующее приложение не поднимется)
+                 dnat_off
+                 dns_down
+                 pkill -f "dnsmasq.*--port=$DNS_PORT" 2>/dev/null || true
+                 pkill -f "openvpn.*--dev $OVPN_DEV" 2>/dev/null || true
+                 tunnel_dns_off
+                 unprotect_resolvers
+                 rm -f "$PUSH_DNS_FILE" "$STATE/dns_upstream"
+                 log "panic: перехват DNS, резолвер и туннель сняты" ;;
     up)          # совместимость: поднять активный профиль, если он был включён
                  if [ "$(phase)" = on ] && [ -n "$(active_id)" ]; then
                      [ -n "$(tun_dev)" ] || connect "$(active_id)" || true
                  fi ;;
     down)        want_on_clear; stop_tunnel; dns_down; set_phase off ;;
     watch)       watch ;;
-    guard)       # саморемонт при старте контейнера/по вызову: перехват DNS без живого туннеля не нужен
-                 if ! tunnel_is_default || [ "$(phase)" != on ]; then
-                     if [ -f "$STATE/tunnel_dns" ]; then
-                         tunnel_dns_off; echo "guard: перехват DNS снят (туннель не поднят)"
-                     else
-                         echo "guard: перехвата DNS нет — чисто"
-                     fi
-                 else
-                     echo "guard: туннель поднят — перехват оставлен"
-                 fi ;;
+    guard)       # саморемонт при старте контейнера. Правила iptables живут в netns
+                 # ХОСТА и переживают остановку контейнера (docker не всегда успевает
+                 # дать trap отработать до SIGKILL). Если такое правило осталось без
+                 # живого dnsmasq, у нового контейнера нет DNS вообще: apk add висит,
+                 # app.py не стартует — приложение «не поднимается» до ребута сервера.
+                 _dirty=0
+                 if command -v iptables >/dev/null 2>&1; then
+                     for _h in PREROUTING OUTPUT; do
+                         for _c in "$CHAIN" "$CHAIN_OUT"; do
+                             iptables -t nat -S "$_h" 2>/dev/null | grep -q -- "-j $_c" && _dirty=1
+                         done
+                     done
+                     [ "$_dirty" = 1 ] && { dnat_off; echo "guard: снят перехват DNS от прошлой сессии"; }
+                 fi
+                 if ss -lnuH 2>/dev/null | grep -q ":$DNS_PORT "; then
+                     # резолвер живой, но DNAT нет — он никому не мешает, просто гасим
+                     dns_down; _dirty=1; echo "guard: погашен осиротевший резолвер на :$DNS_PORT"
+                 fi
+                 [ -f "$STATE/tunnel_dns" ] && { tunnel_dns_off; _dirty=1; echo "guard: снят перехват DNS хоста"; }
+                 _ph=$(phase)
+                 if [ "$_ph" = on ] && [ -z "$(tun_dev)" ] && ! ovpn_alive "$(active_id)" \
+                    && ! wg show "$WG0" 2>/dev/null | grep -q .; then
+                     # фаза on, а туннеля нет — оставляем resume/app.py поднять профиль
+                     echo "guard: фаза on без туннеля — поднимет resume"
+                 fi
+                 [ "$_dirty" = 0 ] && echo "guard: следов прошлой сессии нет — чисто" ;;
     dns)         _on=${2:-}; if [ "$_on" = off ]; then rm -f "$STATE/dns_on"; dnat_off; dns_down; \
                      log "dns: перехват выключен — приложения спрашивают резолверы хоста"; else \
                      mkdir -p "$STATE"; echo 1 > "$STATE/dns_on"; dns_apply; \
@@ -1110,5 +1137,5 @@ case "${1:-up}" in
                  esac ;;
     status)      status ;;
     route-up)    route_up ;;
-    *)           echo "usage: net.sh connect <id>|disconnect|resume|up|down|watch|aux up|off <id>|aux list|dns on|off|lan on|off|status"; exit 2 ;;
+    *)           echo "usage: net.sh connect <id>|disconnect|resume|up|down|watch|aux up|off <id>|aux list|dns on|off|lan on|off|status|panic"; exit 2 ;;
 esac
