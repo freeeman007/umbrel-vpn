@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.9.3"
+VERSION = "3.10.0"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1144,6 +1144,7 @@ transition:opacity .13s ease,transform .13s ease,visibility .13s}
     <button class="ico" id="egb" onclick="refreshIp()" title="Проверить IP сейчас">⟳</button></span></div>
   <div class="row"><span class="k">Внешний IP через туннель</span><span class="v ok" id="e2">—</span></div>
   <div class="row"><span class="k">Адрес в туннеле</span><span class="v" id="tip">—</span></div>
+  <div class="row"><span class="k">DNS сейчас</span><span class="v" id="dnsnow">—</span></div>
   <div class="row"><span class="k">Весь трафик через VPN</span><span class="v" id="full">—</span></div>
   <div class="hint" id="eghint">определяю внешний IP…</div>
 </div>
@@ -1296,6 +1297,18 @@ function render(){
   document.getElementById('e1').textContent=eg.direct||'—';
   document.getElementById('e2').textContent=eg.tunnel||'—';
   document.getElementById('tip').textContent=t.ip||'—';
+  (function(){
+    // кого реально спрашивают приложения Umbrel прямо сейчас
+    const d=S.dns||{};
+    let ups=(d.upstream&&d.upstream.length)?d.upstream:((d.host||[]).slice(0,3));
+    const viaPush=d.override&&(d.push||[]).length&&t.alive;
+    if(viaPush) ups=d.push;
+    const el=document.getElementById('dnsnow');
+    if(el){
+      el.textContent=(ups&&ups.length)?(ups.join(', ')+(viaPush?' · сервер':(d.override?' · хост':' · хост'))):'—';
+      el.className='v'+(viaPush?' ok':'');
+    }
+  })();
   const fld=document.getElementById('full');
   fld.textContent=t.default_via_tunnel?'да':'нет';
   fld.className='v '+(t.default_via_tunnel?'ok':'');
@@ -1347,6 +1360,7 @@ function render(){
       '<span class="dot"></span><div style="min-width:0"><div class="pname">'+esc(x.name)+'</div>'+
       '<div class="pmeta">'+esc(meta)+'</div></div>'+
       '<div class="acts"><button class="ico" data-act="go" title="Подключить основным">▶</button>'+plus+key+
+      '<button class="ico" data-act="edit" title="Редактировать профиль">&#9998;</button>'+
       '<button class="ico" data-act="del" title="Удалить">✕</button></div></div>';
   }
   function paintProfiles(boxId, arr, empty){
@@ -1356,7 +1370,12 @@ function render(){
     box.querySelectorAll('.prof').forEach(function(el){
       const id=el.getAttribute('data-id');
       const pr=(S.profiles||[]).filter(function(y){return y.id===id;})[0];
-      el.addEventListener('click',function(e){ if(!e.target.closest('[data-act]')) openProfile(id); });
+      el.addEventListener('click',function(e){
+        if(e.target.closest('[data-act]')) return;
+        pick(id);   // тап по карточке подключает профиль, правка — только карандашом
+      });
+      el.querySelector('[data-act="edit"]').addEventListener('click',function(e){
+        e.stopPropagation(); openProfile(id); });
       el.querySelector('[data-act="del"]').addEventListener('click',function(e){
         e.stopPropagation(); del(id); });
       el.querySelector('[data-act="go"]').addEventListener('click',function(e){ e.stopPropagation(); pick(id); });
@@ -1542,7 +1561,15 @@ async function toggle(){
   if(busy)return; busy=true;
   if(S.phase==='on'){ await api('/api/disconnect',{method:'POST'}); }
   else if(S.active_id){ await api('/api/connect?id='+encodeURIComponent(S.active_id),{method:'POST'}); }
-  else { busy=false; openImport(); return; }
+  else {
+    // раньше здесь открывался диалог импорта — кнопка питания не должна звать редактор
+    busy=false;
+    const ps=document.getElementById('psub');
+    if(ps){ ps.textContent='Сначала выбери профиль в списке ниже'; ps.className='psub bad'; }
+    const box=document.getElementById('profiles-ovpn');
+    if(box) box.scrollIntoView({behavior:'smooth',block:'center'});
+    return;
+  }
   await load(); busy=false;
 }
 async function pick(id){
