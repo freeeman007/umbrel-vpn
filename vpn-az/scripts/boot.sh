@@ -8,7 +8,7 @@ log() { echo "$(date -u +%FT%TZ) boot: $*" ; }
 # зеркала: сначала тег релиза в jsDelivr (кэш тегов иммутабельный, поэтому не бывает
 # устаревших скриптов), затем raw.githubusercontent как запас. @main не использовать:
 # jsDelivr держит кэш ветки часами и app.py приезжает старый.
-MIRRORS="https://cdn.jsdelivr.net/gh/freeeman007/umbrel-vpn@v3.8.0/vpn-az/scripts
+MIRRORS="https://cdn.jsdelivr.net/gh/freeeman007/umbrel-vpn@v3.8.1/vpn-az/scripts
 https://raw.githubusercontent.com/freeeman007/umbrel-vpn/main/vpn-az/scripts"
 
 mkdir -p "$DATA" "$DATA/profiles" "$DATA/state"
@@ -35,14 +35,43 @@ if [ -f "$DATA/net.sh" ]; then
 fi
 
 log "установка пакетов"
-PKGS="openvpn wireguard-tools iptables iproute2 dnsmasq python3 curl ca-certificates musl-utils"
-# повторная установка не нужна, если всё уже есть (рестарт контейнера сохраняет пакеты),
-# а если DNS всё же сломан — не висим на apk бесконечно
-if ! command -v openvpn >/dev/null 2>&1 || ! command -v dnsmasq >/dev/null 2>&1 \
-   || ! command -v python3 >/dev/null 2>&1; then
-    timeout 120 apk add --no-cache $PKGS >>"$DATA/apk.log" 2>&1 || { \
-        timeout 60 apk update >>"$DATA/apk.log" 2>&1; \
-        timeout 120 apk add --no-cache $PKGS >>"$DATA/apk.log" 2>&1; }
+# Umbrel перезапускает приложение ПЕРЕСОЗДАНИЕМ контейнера: установленные apk-пакеты
+# исчезают, и 76 МиБ ставятся заново при каждом старте. С сетью через ТСПУ зеркало
+# Alpine отдаёт "temporary error", установка тянется минутами — приложение выглядит
+# «не поднялось» (47 установок в одном apk.log). Поэтому кэш пакетов живёт в /data,
+# а установка разбита: сначала python3 — панель поднимается раньше, потом остальное.
+PKG_CACHE="$DATA/apk-cache"
+mkdir -p "$PKG_CACHE"
+apk_want() {
+    for _c in "$@"; do command -v "$_c" >/dev/null 2>&1 || return 0; done
+    return 1
+}
+
+# apk_install <пакеты...> — до 4 попыток, кэш в /data, обновление индекса между ними.
+# Со 2-й неудачи подменяем зеркало на яндексовское: dl-cdn через ТСПУ часто отдаёт
+# "temporary error (try again later)", и установка затягивается на минуты.
+apk_install() {
+    _i=0
+    while [ "$_i" -lt 4 ]; do
+        _i=$((_i+1))
+        timeout 240 apk --cache-dir "$PKG_CACHE" add --no-progress "$@" >>"$DATA/apk.log" 2>&1 \
+            && return 0
+        if [ "$_i" -ge 2 ]; then
+            printf '%s\n%s\n' "https://mirror.yandex.ru/mirrors/alpine/v3.20/main" \
+                   "https://mirror.yandex.ru/mirrors/alpine/v3.20/community" > /etc/apk/repositories
+        fi
+        timeout 90 apk --cache-dir "$PKG_CACHE" update >>"$DATA/apk.log" 2>&1 || true
+        sleep 3
+    done
+    return 1
+}
+
+if apk_want python3; then
+    apk_install python3 ca-certificates curl || log "python3 не установился — панель не поднимется"
+fi
+if apk_want openvpn dnsmasq iptables ip; then
+    apk_install openvpn wireguard-tools iptables iproute2 dnsmasq musl-utils || \
+        log "часть пакетов не установилась — сеть поднимется не полностью"
 fi
 
 # fetch <имя> <минимальный размер> — скачать с зеркал, сохранить рабочую копию
