@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.10.1"
+VERSION = "3.10.2"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1067,10 +1067,23 @@ background:#12161d;margin-bottom:6px;font-size:13px;cursor:pointer}
 .pick.on{border-color:#3ddc84;background:#132219}
 .pick .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pick .tp{font-size:11px;color:#7d8698}
-.arow{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #1e242e;font-size:13px}
-.arow:last-child{border-bottom:0}
-.arow .an{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.arow .ad{font-size:11px;color:#7d8698}
+/* маршруты туннелей: карточка на каждый туннель, адреса — плитками */
+.tun{padding:12px 0;border-bottom:1px solid #1e242e}
+.tun:last-child{border-bottom:0}
+.tunh{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tunh b{font-size:13.5px;font-weight:600;color:#e6ebf3;min-width:0;overflow-wrap:anywhere}
+.tdot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:#3ddc84;box-shadow:0 0 0 3px #3ddc8422}
+.tdot.bad{background:#ff6b6b;box-shadow:0 0 0 3px #ff6b6b22}
+.tunh .ico{margin-left:auto}
+.tunkv{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px}
+.tunkv span{display:inline-flex;align-items:baseline;gap:6px;font-size:11px;color:#6f7a8b;
+  text-transform:lowercase;letter-spacing:.02em}
+.tunkv b{font:600 12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:#c2cad8;letter-spacing:0}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:10px}
+.chip{font:500 11px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 7px;border-radius:6px;
+  background:#161b23;border:1px solid #262e3a;color:#98a4b6;white-space:nowrap}
+.chip.more{cursor:pointer;color:#6fb2e0;border-color:#24384c;background:#111a23}
+.chip.more:hover{background:#16222e}
 .badge{font-size:11px;padding:2px 7px;border-radius:7px;background:#20262f;color:#8a94a6}
 .badge.ok{background:#14301f;color:#5fdc94}
 .badge.bad{background:#331c1c;color:#e08585}
@@ -1396,11 +1409,11 @@ function render(){
 }
 
 // ---- маршруты туннелей: основной и дополнительные в одном списке
+// подсети туннеля без служебных: свои адреса узла, IPv6 и внутренние /30
 function tunNets(routes){
-  const nets=(routes||[]).map(function(r){return String(r).split(' ')[0];}).filter(function(x){
-    return x && x.indexOf(':')<0 && x.indexOf('172.')!==0 && x.indexOf('10.28.')!==0 && x.indexOf('10.29.')!==0;
+  return (routes||[]).map(function(r){return String(r).split(' ')[0];}).filter(function(x){
+    return x && x.indexOf(':')<0 && x.indexOf('10.28.')!==0 && x.indexOf('10.29.')!==0;
   });
-  return nets.length ? esc(nets.slice(0,6).join(', '))+(nets.length>6?' …':'') : '';
 }
 function renderAux(){
   const box=document.getElementById('tunrows'), empty=document.getElementById('tunempty');
@@ -1408,23 +1421,52 @@ function renderAux(){
   const arr=[];
   if(S && S.phase==='on' && S.tunnel && S.tunnel.dev){
     arr.push({id:'__main', name:((S.active&&S.active.name)||'основной'), dev:S.tunnel.dev,
-              ip:S.tunnel.ip, routes:S.tunnel.routes_list||[], up:true, main:true});
+              ip:S.tunnel.ip, routes:S.tunnel.routes_list||[], up:true, main:true,
+              dns:((S.dns&&S.dns.push)||[])});
   }
   ((S&&S.aux)||[]).forEach(function(a){ arr.push({id:a.id,name:a.name,dev:a.dev,ip:a.ip,
-    routes:a.routes,up:a.up,main:false}); });
+    routes:a.routes,up:a.up,main:false,dns:a.dns||[]}); });
   box.innerHTML='';
   empty.style.display=arr.length?'none':'block';
+
+  function kv(label,val,cls){
+    if(!val) return '';
+    return '<span>'+esc(label)+' <b'+(cls?' class="'+cls+'"':'')+'>'+esc(val)+'</b></span>';
+  }
+  function chipsHTML(nets, limit){
+    if(!nets.length) return '<div class="chips"><span class="chip" style="color:#5c6675">маршрутов нет</span></div>';
+    const shown=nets.slice(0,limit||12);
+    let h='<div class="chips">'+shown.map(function(n){return '<span class="chip">'+esc(n)+'</span>';}).join('');
+    if(nets.length>shown.length){
+      h+='<span class="chip more" data-more="1">+'+(nets.length-shown.length)+' ещё</span>';
+    }
+    return h+'</div>';
+  }
+
   arr.forEach(function(a){
-    const d=document.createElement('div'); d.className='arow';
-    const st=a.up?'<span class="badge ok">поднят</span>':'<span class="badge bad">не поднят</span>';
+    const d=document.createElement('div'); d.className='tun';
     const kind=a.main?'<span class="badge" style="background:#16301f;color:#5fdc94">основной</span>'
                      :'<span class="badge" style="background:#12283a;color:#6fb2e0">доп.</span>';
+    const st=a.up?'<span class="badge ok">поднят</span>':'<span class="badge bad">не поднят</span>';
     const nets=tunNets(a.routes);
-    d.innerHTML='<div class="an"><b>'+esc(a.name||a.id)+'</b> '+kind+
-      '<div class="ad">'+esc(a.dev||'')+(a.ip?(' · '+esc(a.ip)):'')+
-      ' · '+((a.routes||[]).length)+' маршр.'+(nets?'<br>'+nets:'')+'</div></div>'+st+
-      (a.main?'':'<button class="ico" title="Отключить доп. туннель">✕</button>');
-    const b=d.querySelector('button');
+    const dns=((a.dns||[]).filter(Boolean));
+    d.innerHTML=
+      '<div class="tunh"><span class="tdot'+(a.up?'':' bad')+'"></span><b>'+esc(a.name||a.id)+'</b>'+
+      kind+st+(a.main?'':'<button class="ico" title="Отключить доп. туннель">✕</button>')+'</div>'+
+      '<div class="tunkv">'+
+        kv('IP', a.ip)+kv('устройство', a.dev)+
+        kv('маршрутов', String((a.routes||[]).length))+
+        kv('DNS', dns.length?dns.join(', '):'')+
+      '</div>'+
+      chipsHTML(nets);
+    // «+N ещё» разворачивает все маршруты этого туннеля
+    const more=d.querySelector('[data-more]');
+    if(more) more.addEventListener('click',function(e){
+      e.stopPropagation();
+      const box2=d.querySelector('.chips');
+      box2.innerHTML=nets.map(function(n){return '<span class="chip">'+esc(n)+'</span>';}).join('');
+    });
+    const b=d.querySelector('.tunh .ico');
     if(b) b.addEventListener('click',function(){
       this.disabled=true;
       fetch('/api/aux_off?id='+encodeURIComponent(a.id),{method:'POST',credentials:'same-origin'})
