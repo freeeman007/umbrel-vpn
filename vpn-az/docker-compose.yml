@@ -1,12 +1,12 @@
-version: '3.7'
 services:
   app_proxy:
-    # порт 8666 (из umbrel-app.yml) занимает app_proxy: он же терминирует TLS и
-    # проверяет логин Umbrel, поэтому панель внутри ходит на 8667. Когда панель
-    # сама занимала 8666, прокси не мог стартовать, и мобильное приложение
-    # Umbrel получало «Can't Open … Securely» (HTTP вместо HTTPS).
+    # Порт 8666 (из umbrel-app.yml) держит шлюз umbreld: он терминирует TLS
+    # сертификатом Umbrel и проверяет логин, поэтому мобильное приложение Umbrel
+    # открывает панель по https. Сама панель слушает 8667, а APP_HOST задан
+    # адресом 127.0.0.1: контейнер в сети хоста не имеет адреса в bridge-сети,
+    # и по имени шлюз его не находит (маршрут LAN не создавался вовсе).
     environment:
-      APP_HOST: vpn-az_server_1
+      APP_HOST: 127.0.0.1
       APP_PORT: 8667
     extra_hosts:
       - "host.docker.internal:host-gateway"
