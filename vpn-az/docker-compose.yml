@@ -1,3 +1,4 @@
+version: '3.7'
 services:
   app_proxy:
     # порт 8666 (из umbrel-app.yml) занимает app_proxy: он же терминирует TLS и
@@ -5,7 +6,7 @@ services:
     # сама занимала 8666, прокси не мог стартовать, и мобильное приложение
     # Umbrel получало «Can't Open … Securely» (HTTP вместо HTTPS).
     environment:
-      APP_HOST: host.docker.internal
+      APP_HOST: vpn-az_server_1
       APP_PORT: 8667
     extra_hosts:
       - "host.docker.internal:host-gateway"
