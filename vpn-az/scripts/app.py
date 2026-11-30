@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.13.2"
+VERSION = "3.13.3"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1580,8 +1580,9 @@ async function pdSave(){
     body:JSON.stringify({id:PD.id,name:document.getElementById('pdname').value.trim(),
                          text:document.getElementById('pdtext').value})});
   if(!r||!r.ok){ o.textContent='не сохранилось: '+((r&&r.error)||'нет ответа'); return; }
-  await api('/api/noroute',{method:'POST',headers:{'Content-Type':'application/json'},
+  const nr=await api('/api/noroute',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({id:PD.id,on:document.getElementById('pdnor').checked})});
+  if(nr&&nr.hint) o.textContent=nr.hint;
   const u=document.getElementById('pduser').value.trim();
   const p=document.getElementById('pdpass').value;
   if(u&&p){
@@ -1991,15 +1992,16 @@ class Handler(BaseHTTPRequestHandler):
                 write(marker, "%d\n" % int(time.time()))
             elif os.path.exists(marker):
                 os.remove(marker)
-            # профиль уже подключён — перезапускаем, чтобы флаг применился
+            # флаг только сохраняем: переподключать нельзя — у части серверов
+            # (например 3proxy) между сеансами пауза около минуты, и мгновенный
+            # перезапуск роняет рабочий туннель. Применится при следующем подключении.
             st = status()
-            if str(st.get("active_id") or "") == pid:
-                # переподключение, чтобы флаг применился к живому туннелю
-                net("disconnect", timeout=60)
-                net("connect", pid, timeout=120)
-            elif any(a.get("id") == pid for a in (st.get("aux") or [])):
-                net("aux", "restart", pid, timeout=150)
-            return self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
+            live = (str(st.get("active_id") or "") == pid or
+                    any(a.get("id") == pid for a in (st.get("aux") or [])))
+            hint = ("Сохранено. Профиль сейчас подключён — режим применится после "
+                    "переподключения (сервер пускает не сразу: у 3proxy пауза ~минута)."
+                    if live else "")
+            return self._send(200, json.dumps({"ok": True, "hint": hint}, ensure_ascii=False))
 
         if u.path == "/api/connect":
             pid = (q.get("id") or [""])[0]
