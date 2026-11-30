@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.13.3"
+VERSION = "3.13.4"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -742,6 +742,7 @@ def profile_full(pid):
         "config": p["config"], "text": read(find_conf(pid), ""),
         "full_tunnel": p["full_tunnel"], "mode": p.get("mode"), "remotes": p["remotes"],
         "has_pass": p["has_pass"], "has_creds": p["has_creds"],
+        "noroute": p.get("noroute", False),   # без него галочка в диалоге всегда пустая
         "files": p["files"], "missing": p["missing"],
     }
 
@@ -1107,6 +1108,12 @@ background:#12161d;margin-bottom:6px;font-size:13px;cursor:pointer}
   background:#161b23;border:1px solid #262e3a;color:#98a4b6;white-space:nowrap}
 .chip.more{cursor:pointer;color:#6fb2e0;border-color:#24384c;background:#111a23}
 .chip.more:hover{background:#16222e}
+/* всплывающее сообщение */
+#toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,14px);max-width:min(92vw,520px);
+  padding:11px 14px;border-radius:12px;background:#1b2230;border:1px solid #2c3546;color:#dbe3ef;
+  font-size:12.5px;line-height:1.4;box-shadow:0 8px 26px #0008;opacity:0;pointer-events:none;
+  transition:opacity .18s,transform .18s;z-index:60}
+#toast.show{opacity:1;transform:translate(-50%,0)}
 /* галочки в диалоге профиля */
 label.chk{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;color:#c2cad8;line-height:1.35;
   text-transform:none;letter-spacing:0;cursor:pointer}
@@ -1123,6 +1130,7 @@ label.chk input{margin:2px 0 0;width:15px;height:15px;accent-color:#3ddc84;flex:
 .pname{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pmeta{font-size:12px;color:#7d8698;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .acts{margin-left:auto;display:flex;gap:6px;flex:0 0 auto}
+.acts .ico{min-width:34px;min-height:32px;padding:6px 8px;font-size:14px}
 .ico{background:#1e2431;border:1px solid #2b3344;color:#9aa4b6;border-radius:9px;padding:6px 9px;
 font-size:12px;cursor:pointer}
 .ico:hover{background:#262e3d;color:#e8ecf1}
@@ -1582,7 +1590,7 @@ async function pdSave(){
   if(!r||!r.ok){ o.textContent='не сохранилось: '+((r&&r.error)||'нет ответа'); return; }
   const nr=await api('/api/noroute',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({id:PD.id,on:document.getElementById('pdnor').checked})});
-  if(nr&&nr.hint) o.textContent=nr.hint;
+  const hint=(nr&&nr.hint)||'';
   const u=document.getElementById('pduser').value.trim();
   const p=document.getElementById('pdpass').value;
   if(u&&p){
@@ -1594,7 +1602,7 @@ async function pdSave(){
     await api('/api/keypass',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({id:PD.id,pass:kp})});
   }
-  o.textContent='сохранено';
+  o.textContent=hint||'сохранено';
   load();
 }
 function pdConnect(){
@@ -1677,8 +1685,25 @@ async function toggle(){
   }
   await load(); busy=false;
 }
+// короткое сообщение снизу экрана (автоскрытие)
+function toast(msg){
+  let t=document.getElementById('toast');
+  if(!t){ t=document.createElement('div'); t.id='toast'; document.body.appendChild(t); }
+  t.textContent=msg; t.className='show';
+  clearTimeout(window.__toastT);
+  window.__toastT=setTimeout(function(){ t.className=''; },7000);
+}
+
 async function pick(id){
   if(id===S.active_id && S.phase==='on') return;
+  // профиль уже работает доп. туннелем: подключение «основным» сняло бы текущий
+  // основной туннель — это и выглядело как «переключение доп. выключает основной»
+  const ax=(S.aux||[]).filter(function(a){ return a.id===id; })[0];
+  if(ax){
+    toast('«'+(ax.name||id)+'» уже работает доп. туннелем. Если подключить его основным, '+
+          'текущий основной отключится — сначала снимите доп. кнопкой −');
+    return;
+  }
   await api('/api/connect?id='+encodeURIComponent(id),{method:'POST'});
   load();
 }
