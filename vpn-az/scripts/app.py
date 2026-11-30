@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.14.1"
+VERSION = "3.14.2"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -590,6 +590,8 @@ def status():
         },
         "dns": {"port": DNS_PORT, "listening": dns_listening(),
                 "override": os.path.exists(os.path.join(STATE, "dns_on")),
+                # DNS сервера не отвечал — временно спрашиваем резолверы хоста
+                "fallback": os.path.exists(os.path.join(STATE, "dns_fallback")),
                 # DNS, присланный сервером пушем (dhcp-option DNS): он же upstream резолвера
                 "push": read(os.path.join(STATE, "push_dns")).split(),
                 "host": host_resolvers(),
@@ -1391,8 +1393,9 @@ function render(){
     const viaPush=d.override&&((d.push||[]).length||(d.upstream||[]).length)&&t.alive;
     const el=document.getElementById('dnsnow');
     if(el){
-      el.textContent=(ups&&ups.length)?(ups.join(', ')+(viaPush?' · сервер':(d.override?' · хост':' · хост'))):'—';
-      el.className='v'+(viaPush?' ok':'');
+      const src=viaPush?(d.fallback?' · хост (резерв)':' · сервер'):' · хост';
+      el.textContent=(ups&&ups.length)?(ups.join(', ')+src):'—';
+      el.className='v'+((viaPush&&!d.fallback)?' ok':'');
     }
   })();
   const fld=document.getElementById('full');

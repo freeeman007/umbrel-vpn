@@ -565,13 +565,36 @@ host_resolvers() {
 # upstream_effective — кого спрашивает локальный резолвер: DNS из пуша сервера,
 # а если пуша нет — резолверы хоста
 upstream_effective() {
-    _p=$(push_dns); [ -n "$_p" ] || _p=$(host_resolvers)
+    if [ -f "$STATE/dns_fallback" ]; then
+        _p=$(host_resolvers)             # DNS сервера молчит — спрашиваем хостовые
+    else
+        _p=$(push_dns); [ -n "$_p" ] || _p=$(host_resolvers)
+    fi
     # доп. туннели с галочкой «брать DNS сервера» добавляют свои резолверы
     _a=$(cat "$STATE"/aux_dns.* 2>/dev/null | tr '\n' ' ')
     if [ -n "$_a" ]; then
         _p=$(printf '%s\n' $_p $_a | sort -u | tr '\n' ' ')
     fi
     echo $_p
+}
+
+# dns_server_ok <ip> — отвечает ли сам DNS-сервер (не локальный резолвер)
+dns_server_ok() {
+    python3 - "$1" <<'PY' 2>/dev/null
+import socket, struct, random, sys
+ip = sys.argv[1]
+tid = random.randint(0, 65535)
+p = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
+for part in "api.themoviedb.org".split("."):
+    p += bytes([len(part)]) + part.encode()
+p += b"\x00" + struct.pack(">HH", 1, 1)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
+try:
+    s.sendto(p, (ip, 53)); d, _ = s.recvfrom(2048)
+except OSError:
+    sys.exit(1)
+sys.exit(0 if struct.unpack(">H", d[6:8])[0] > 0 else 1)
+PY
 }
 
 # dns_probe_port [таймаут] — отвечает ли локальный резолвер по-настоящему (не пустой ли кэш)
@@ -619,6 +642,7 @@ route_up() {
         return 0
     fi
     printf '%s\n' $_list > "$PUSH_DNS_FILE"
+    rm -f "$STATE/dns_fallback"
     # пушнутый DNS должен идти В туннель: снимаем /32-маршрут через домашний шлюз,
     # если его успел поставить protect_resolvers
     for _ns in $_list; do
@@ -683,10 +707,35 @@ dns_verify_bg() {
         # пока проверяли, сервер мог прислать другой DNS — тогда это не наш случай
         [ "$(push_dns)" = "$_pd" ] || exit 0
         _hr=$(host_resolvers)
+        # пуш не выбрасываем: он ещё может ожить, а пока спрашиваем хостовые
+        echo 1 > "$STATE/dns_fallback"
         set_warn "DNS сервера ($_pd) не ответил за ${DNS_PROBE_WAIT} с — резолвер спрашивает резолверы хоста ($_hr)"
-        log "dns: пушнутый $_pd не ответил за ${DNS_PROBE_WAIT} с, откат на резолверы хоста: $_hr"
-        rm -f "$PUSH_DNS_FILE"
+        log "dns: пушнутый $_pd не ответил за ${DNS_PROBE_WAIT} с, временно резолверы хоста: $_hr"
         dns_reload
+        dns_recover_bg
+    ) >/dev/null 2>&1 &
+}
+
+# dns_recover_bg — пока туннель жив, проверяет DNS сервера и возвращает его,
+# как только он снова отвечает (после переподключения/шторма маршрутов)
+dns_recover_bg() {
+    (
+        exec >>"$DATA/net.log" 2>&1
+        _i=0
+        while [ "$_i" -lt 40 ]; do
+            sleep 45
+            [ -f "$STATE/dns_fallback" ] || exit 0
+            _pd=$(push_dns); [ -n "$_pd" ] || exit 0
+            _ok=1
+            for _s in $_pd; do dns_server_ok "$_s" || _ok=0; done
+            if [ "$_ok" = 1 ]; then
+                rm -f "$STATE/dns_fallback"
+                log "dns: $_pd снова отвечает — резолвер возвращён на DNS сервера"
+                dns_reload
+                exit 0
+            fi
+            _i=$((_i+1))
+        done
     ) >/dev/null 2>&1 &
 }
 
