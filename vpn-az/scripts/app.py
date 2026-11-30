@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.13.0"
+VERSION = "3.13.1"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1992,11 +1992,12 @@ class Handler(BaseHTTPRequestHandler):
             elif os.path.exists(marker):
                 os.remove(marker)
             # профиль уже подключён — перезапускаем, чтобы флаг применился
-            if str(S.get("active_id") or "") == pid:
+            st = status()
+            if str(st.get("active_id") or "") == pid:
                 # переподключение, чтобы флаг применился к живому туннелю
                 net("disconnect", timeout=60)
                 net("connect", pid, timeout=120)
-            elif any(a.get("id") == pid for a in (S.get("aux") or [])):
+            elif any(a.get("id") == pid for a in (st.get("aux") or [])):
                 net("aux", "off", pid, timeout=30)
                 net("aux", "on", pid, timeout=90)
             return self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
