@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.14.0"
+VERSION = "3.14.1"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -593,7 +593,9 @@ def status():
                 # DNS, присланный сервером пушем (dhcp-option DNS): он же upstream резолвера
                 "push": read(os.path.join(STATE, "push_dns")).split(),
                 "host": host_resolvers(),
-                "upstream": read(os.path.join(STATE, "push_dns")).split() or host_resolvers()},
+                # фактический список резолверов: пуш основной + DNS доп. туннелей
+                "upstream": (read(os.path.join(STATE, "dns_upstream")).split() or
+                             (read(os.path.join(STATE, "push_dns")).split() or host_resolvers()))},
         "autostart": os.path.exists(os.path.join(STATE, "autostart")),
         "warn": state("warn"),
         "lan": {"nat": os.path.exists(os.path.join(STATE, "lan_access"))},
@@ -1386,8 +1388,7 @@ function render(){
     // кого реально спрашивают приложения Umbrel прямо сейчас
     const d=S.dns||{};
     let ups=(d.upstream&&d.upstream.length)?d.upstream:((d.host||[]).slice(0,3));
-    const viaPush=d.override&&(d.push||[]).length&&t.alive;
-    if(viaPush) ups=d.push;
+    const viaPush=d.override&&((d.push||[]).length||(d.upstream||[]).length)&&t.alive;
     const el=document.getElementById('dnsnow');
     if(el){
       el.textContent=(ups&&ups.length)?(ups.join(', ')+(viaPush?' · сервер':(d.override?' · хост':' · хост'))):'—';
