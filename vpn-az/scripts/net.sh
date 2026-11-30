@@ -401,6 +401,8 @@ aux_ovpn_up() {
     rule_ensure mangle OUTPUT -o "$_dev" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
     protect_lan
     aux_strip_default "$_dev" "$_def0"
+    aux_dns_save "$_id"
+    [ -s "$STATE/aux_dns.$_id" ] && [ "$(phase)" = on ] && dns_apply
     log "aux[$_id]: up $(aux_ip "$_dev") на $_dev, маршрутов $(aux_routes "$_dev")"
     return 0
 }
@@ -453,6 +455,22 @@ aux_wg_up() {
     return 0
 }
 
+aux_dns_save() { # aux_dns_save <id> — запомнить dhcp-option DNS доп. туннеля
+    _id=$1; _dir=$(prof_dir "$_id")
+    if [ ! -f "$_dir/dnsx" ]; then rm -f "$STATE/aux_dns.$_id"; return 0; fi
+    # в логе openvpn есть исходный PUSH_REPLY, даже когда dhcp-option отбрасывается
+    _d=$(grep -o 'dhcp-option DNS [0-9.]*' "$DATA/aux-$_id.log" 2>/dev/null | awk '{print $3}' \
+         | grep -Ev '^(127\.|0\.0\.0\.0)' | sort -u | tr '\n' ' ')
+    _d=$(echo $_d)
+    if [ -n "$_d" ]; then
+        printf '%s\n' $_d > "$STATE/aux_dns.$_id"
+        log "dns: доп. $_id прислал DNS: $_d — добавлен к резолверу"
+    else
+        rm -f "$STATE/aux_dns.$_id"
+        log "dns: доп. $_id не прислал dhcp-option DNS"
+    fi
+}
+
 aux_restart() { # aux_restart <id> — переподнять доп. туннель, не трогая список
     _id=$1; [ -n "$_id" ] || return 1
     _t=$(prof_type "$_id"); _dev=$(dev_aux "$_id" "$_t")
@@ -500,6 +518,11 @@ aux_down() { # aux_down <id>
     ip -4 route flush dev "$_dev" 2>/dev/null || true
     ip -4 addr flush dev "$_dev" 2>/dev/null || true
     ip link del "$_dev" 2>/dev/null || true
+    if [ -f "$STATE/aux_dns.$_id" ]; then
+        rm -f "$STATE/aux_dns.$_id"
+        [ "$(phase)" = on ] && dns_apply
+        log "dns: DNS доп. $_id убран из резолвера"
+    fi
     log "aux[$_id]: снят"
 }
 
@@ -541,7 +564,15 @@ host_resolvers() {
 
 # upstream_effective — кого спрашивает локальный резолвер: DNS из пуша сервера,
 # а если пуша нет — резолверы хоста
-upstream_effective() { _p=$(push_dns); [ -n "$_p" ] && echo "$_p" || host_resolvers ; }
+upstream_effective() {
+    _p=$(push_dns); [ -n "$_p" ] || _p=$(host_resolvers)
+    # доп. туннели с галочкой «брать DNS сервера» добавляют свои резолверы
+    _a=$(cat "$STATE"/aux_dns.* 2>/dev/null | tr '\n' ' ')
+    if [ -n "$_a" ]; then
+        _p=$(printf '%s\n' $_p $_a | sort -u | tr '\n' ' ')
+    fi
+    echo $_p
+}
 
 # dns_probe_port [таймаут] — отвечает ли локальный резолвер по-настоящему (не пустой ли кэш)
 dns_probe_port() {
@@ -1195,6 +1226,8 @@ case "${1:-up}" in
                          ca-certificates musl-utils traceroute                          && touch "$STATE/apk_cache_full"                          && log "prefetch: пакеты скачаны в /data/apk-cache ($(ls "$DATA/apk-cache" | wc -l) файлов)"
                  ) >>"$DATA/apk.log" 2>&1 &
                  log "prefetch: скачивание пакетов запущено в фоне" ;;
+    auxdns)      # auxdns <id> — перечитать DNS доп. туннеля из его лога (без переподключения)
+                 aux_dns_save "${2:-}"; [ "$(phase)" = on ] && dns_apply ;;
     status)      status ;;
     route-up)    route_up ;;
     *)           echo "usage: net.sh connect <id>|disconnect|resume|up|down|watch|aux up|off <id>|aux list|dns on|off|lan on|off|status|panic"; exit 2 ;;

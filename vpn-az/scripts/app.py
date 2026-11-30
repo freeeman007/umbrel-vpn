@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.13.4"
+VERSION = "3.14.0"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -230,6 +230,8 @@ def profile(pid):
         "has_pass": os.path.exists(os.path.join(d, "pass.txt")),
         # галочка «не брать маршруты от сервера» = файл-маркер в профиле
         "noroute": os.path.exists(os.path.join(d, "noroute")),
+        # галочка «брать DNS сервера» для доп. туннеля
+        "dnsx": os.path.exists(os.path.join(d, "dnsx")),
         "awg": bool(meta.get("awg")),
         "files": [f for f in files if f != "profile.json"],
         "missing": [f for f in meta["external_files"] if not os.path.exists(os.path.join(d, f))],
@@ -732,6 +734,15 @@ def app_links(ip):
     return items
 
 
+def upstream_dns():
+    """Резолверы, которыми сейчас пользуется локальный DNS приложения."""
+    try:
+        raw = read(os.path.join(STATE, "dns_upstream"), "")
+    except Exception:  # noqa: BLE001
+        raw = ""
+    return [x for x in raw.split() if x]
+
+
 def profile_full(pid):
     """Профиль целиком: метаданные + текст конфига — для карточки просмотра."""
     p = profile(pid)
@@ -743,6 +754,7 @@ def profile_full(pid):
         "full_tunnel": p["full_tunnel"], "mode": p.get("mode"), "remotes": p["remotes"],
         "has_pass": p["has_pass"], "has_creds": p["has_creds"],
         "noroute": p.get("noroute", False),   # без него галочка в диалоге всегда пустая
+        "dnsx": p.get("dnsx", False),
         "files": p["files"], "missing": p["missing"],
     }
 
@@ -1248,6 +1260,11 @@ transition:opacity .13s ease,transform .13s ease,visibility .13s}
       Не брать маршруты от сервера (route-nopull)</label>
     <div class="hint" style="margin-top:4px">Сервер не сможет подсунуть свои подсети и default:
       маршруты останутся только те, что вписаны в конфиг руками.</div>
+    <label class="chk" style="margin-top:10px"><input type="checkbox" id="pddns">
+      Брать DNS сервера (dhcp-option DNS)</label>
+    <div class="hint" style="margin-top:4px">Резолверы этого профиля добавятся к общему DNS,
+      пока туннель поднят. Нужно для внутренних имён, но публичные имена могут начать
+      разрешаться по-разному: запрос уходит на все серверы сразу.</div>
   </div>
   <label>Конфиг</label>
   <textarea id="pdtext" style="min-height:190px" spellcheck="false"></textarea>
@@ -1424,8 +1441,10 @@ function render(){
     const plus=(x.full_tunnel||sel)?'':'<button class="ico'+(ax?' on':'')+'" data-act="aux" title="'+
       (ax?'Отключить доп. туннель':'Подключить как доп.: в него уйдут только его сети, интернет останется у основного')+
       '">'+(ax?'−':'+')+'</button>';
-    const nor=x.noroute?'<span class="badge" style="background:#2a2338;color:#b9a6ff;margin-left:6px" '+
-      'title="Не берёт маршруты от сервера (route-nopull)">без маршр.</span>':'';
+    const nor=(x.noroute?'<span class="badge" style="background:#2a2338;color:#b9a6ff;margin-left:6px" '+
+      'title="Не берёт маршруты от сервера (route-nopull)">без маршр.</span>':'')+
+      (x.dnsx?'<span class="badge" style="background:#1c2f2b;color:#6fd8b8;margin-left:6px" '+
+      'title="Берёт DNS сервера: его резолверы добавлены к общему DNS">DNS серв.</span>':'');
     return '<div class="prof'+(sel?' sel':'')+(ax?' aux':'')+'" data-id="'+esc(x.id)+'">'+
       '<span class="dot"></span><div style="min-width:0"><div class="pname">'+esc(x.name)+nor+'</div>'+
       '<div class="pmeta">'+esc(meta)+'</div></div>'+
@@ -1518,13 +1537,13 @@ function renderAux(){
         kv('маршрутов', String((a.routes||[]).length))+
         kv('DNS', dns.length?dns.join(', '):'')+
       '</div>'+
-      chipsHTML(nets, 12, !!TUN_OPEN[a.id]);
+      chipsHTML(nets, 6, !!TUN_OPEN[a.id]);
     // разворот/сворачивание держится в TUN_OPEN и переживает автообновление панели
     const more=d.querySelector('[data-more]');
     if(more) more.addEventListener('click',function(e){
       e.stopPropagation();
       TUN_OPEN[a.id]=true;
-      d.querySelector('.chips').outerHTML=chipsHTML(nets, 12, true);
+      d.querySelector('.chips').outerHTML=chipsHTML(nets, 6, true);
       const less=d.querySelector('[data-less]');
       if(less) less.addEventListener('click',function(ev){
         ev.stopPropagation(); TUN_OPEN[a.id]=false; renderAux();
@@ -1574,6 +1593,7 @@ async function openProfile(id){
   document.getElementById('pdkey').style.display=r.type==='openvpn'?'block':'none';
   document.getElementById('pdnorbox').style.display=r.type==='openvpn'?'block':'none';
   document.getElementById('pdnor').checked=!!r.noroute;
+  document.getElementById('pddns').checked=!!r.dnsx;
   document.getElementById('pduser').value='';
   document.getElementById('pdpass').value='';
   document.getElementById('pdkp').value='';
@@ -1590,6 +1610,10 @@ async function pdSave(){
   if(!r||!r.ok){ o.textContent='не сохранилось: '+((r&&r.error)||'нет ответа'); return; }
   const nr=await api('/api/noroute',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({id:PD.id,on:document.getElementById('pdnor').checked})});
+  if(document.getElementById('pdnorbox').style.display!=='none'){
+    await api('/api/auxdns',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:PD.id,on:document.getElementById('pddns').checked})});
+  }
   const hint=(nr&&nr.hint)||'';
   const u=document.getElementById('pduser').value.trim();
   const p=document.getElementById('pdpass').value;
@@ -2002,6 +2026,30 @@ class Handler(BaseHTTPRequestHandler):
             if len(out) > 6000:
                 out = out[:6000] + "\n… (обрезано)"
             return self._send(200, json.dumps({"out": out}, ensure_ascii=False))
+
+        if u.path == "/api/auxdns":
+            try:
+                o = json.loads(body.decode() or "{}")
+            except Exception:  # noqa: BLE001
+                o = {}
+            pid = str(o.get("id") or "")
+            if not profile(pid):
+                return self._send(404, json.dumps({"error": "нет такого профиля"},
+                                                  ensure_ascii=False))
+            marker = os.path.join(profile_dir(pid), "dnsx")
+            if o.get("on"):
+                write(marker, "%d\n" % int(time.time()))
+            elif os.path.exists(marker):
+                os.remove(marker)
+            # переподключение не нужно: DNS берётся из лога уже поднятого туннеля
+            st = status()
+            if any(a.get("id") == pid for a in (st.get("aux") or [])):
+                net("auxdns", pid, timeout=40)
+            up = upstream_dns()
+            return self._send(200, json.dumps(
+                {"ok": True, "dns": up,
+                 "hint": ("Резолвер сейчас: %s" % ", ".join(up)) if up else ""},
+                ensure_ascii=False))
 
         if u.path == "/api/noroute":
             try:
