@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.13.1"
+VERSION = "3.13.2"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -1998,8 +1998,7 @@ class Handler(BaseHTTPRequestHandler):
                 net("disconnect", timeout=60)
                 net("connect", pid, timeout=120)
             elif any(a.get("id") == pid for a in (st.get("aux") or [])):
-                net("aux", "off", pid, timeout=30)
-                net("aux", "on", pid, timeout=90)
+                net("aux", "restart", pid, timeout=150)
             return self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
 
         if u.path == "/api/connect":

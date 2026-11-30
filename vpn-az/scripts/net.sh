@@ -453,6 +453,19 @@ aux_wg_up() {
     return 0
 }
 
+aux_restart() { # aux_restart <id> — переподнять доп. туннель, не трогая список
+    _id=$1; [ -n "$_id" ] || return 1
+    _t=$(prof_type "$_id"); _dev=$(dev_aux "$_id" "$_t")
+    aux_down "$_id"
+    # openvpn сбрасывает права и сам не может удалить устройство: ждём, пока
+    # исчезнет, иначе следующая попытка поднимется на занятом интерфейсе
+    _i=0; while [ "$_i" -lt 12 ] && ip link show "$_dev" >/dev/null 2>&1; do
+        sleep 0.5; _i=$((_i+1))
+    done
+    ip link del "$_dev" 2>/dev/null || true
+    aux_up "$_id"
+}
+
 aux_up() { # aux_up <id> — поднять профиль как дополнительный (только маршруты)
     _id=$1
     [ -n "$_id" ] || { set_warn "профиль не выбран"; return 1; }
@@ -1156,6 +1169,7 @@ case "${1:-up}" in
                  _cmd=${2:-list}
                  case "$_cmd" in
                      up)   aux_up "${3:-}" ;;
+                     restart) aux_restart "${3:-}" ;;
                      off)  aux_forget "${3:-}" ;;
                      list) for _a in $(aux_list 2>/dev/null); do
                                _at=$(prof_type "$_a"); _ad=$(dev_aux "$_a" "$_at")
