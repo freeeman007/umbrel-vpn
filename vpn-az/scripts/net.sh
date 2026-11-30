@@ -186,8 +186,11 @@ ovpn_start() { # ovpn_start <id>
     # на полном туннеле это 30 с без интернета у всего хоста. Свои таймауты дают ~12 с.
     # --explicit-exit-notify 1: при выключении честно сообщаем серверу, чтобы не
     # оставалась мёртвая сессия с тем же CN (duplicate-cn на сервере включён).
+    # галочка в профиле: сервер не может навязать свои маршруты и default
+    _nopull=""
+    [ -f "$_dir/noroute" ] && _nopull="--route-nopull"
     openvpn --cd "$_dir" --config "$_conf" --dev "$OVPN_DEV" --dev-type tun \
-            $_extra --log "$DATA/ovpn.log" --writepid "$(ovpn_pid_file "$_id")" --daemon \
+            $_nopull $_extra --log "$DATA/ovpn.log" --writepid "$(ovpn_pid_file "$_id")" --daemon \
             --script-security 2 --ping 5 --ping-restart 12 --explicit-exit-notify 1 \
             --route-up "/bin/sh $DATA/net.sh route-up" \
             --pull-filter ignore "ping-restart" --pull-filter ignore "ping" 2>>"$DATA/ovpn.log" \
@@ -369,8 +372,9 @@ aux_ovpn_up() {
     # у основного туннеля, а push'и нумерации («route 10.0.0.0/8») применяются как есть.
     # keepalive мягче, чем у основного: корпоративный сервер может не отвечать на PING,
     # а перезапуск по --ping-restart 12 поднимал вторую сессию и ронял первую.
+    [ -f "$_dir/noroute" ] && _nod="--route-nopull" || _nod=""
     openvpn --cd "$_dir" --config "$_conf" --dev "$_dev" --dev-type tun \
-            $_extra --log "$DATA/aux-$_id.log" --writepid "$STATE/ovpnx.$_id.pid" --daemon \
+            $_nod $_extra --log "$DATA/aux-$_id.log" --writepid "$STATE/ovpnx.$_id.pid" --daemon \
             --script-security 2 --ping 15 --ping-restart 120 --explicit-exit-notify 1 \
             --pull-filter ignore "ping-restart" --pull-filter ignore "ping" \
             --pull-filter ignore "redirect-gateway" --pull-filter ignore "dhcp-option" \

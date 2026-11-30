@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.12.3"
+VERSION = "3.13.0"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -228,6 +228,8 @@ def profile(pid):
                  ("split" if full_learned(pid) is False else "unknown")),
         "has_creds": os.path.exists(os.path.join(d, "cred.txt")),
         "has_pass": os.path.exists(os.path.join(d, "pass.txt")),
+        # галочка «не брать маршруты от сервера» = файл-маркер в профиле
+        "noroute": os.path.exists(os.path.join(d, "noroute")),
         "awg": bool(meta.get("awg")),
         "files": [f for f in files if f != "profile.json"],
         "missing": [f for f in meta["external_files"] if not os.path.exists(os.path.join(d, f))],
@@ -1105,6 +1107,10 @@ background:#12161d;margin-bottom:6px;font-size:13px;cursor:pointer}
   background:#161b23;border:1px solid #262e3a;color:#98a4b6;white-space:nowrap}
 .chip.more{cursor:pointer;color:#6fb2e0;border-color:#24384c;background:#111a23}
 .chip.more:hover{background:#16222e}
+/* галочки в диалоге профиля */
+label.chk{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;color:#c2cad8;line-height:1.35;
+  text-transform:none;letter-spacing:0;cursor:pointer}
+label.chk input{margin:2px 0 0;width:15px;height:15px;accent-color:#3ddc84;flex:0 0 auto}
 /* инструменты диагностики */
 .diagbts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 2px}
 .diagbts button{flex:1 1 auto;min-width:96px;margin:0}
@@ -1228,6 +1234,12 @@ transition:opacity .13s ease,transform .13s ease,visibility .13s}
   <div id="pdkey" style="display:none">
     <label>Пароль ключа (пусто — не менять)</label>
     <input type="password" id="pdkp" autocomplete="off">
+  </div>
+  <div id="pdnorbox" style="display:none;margin:10px 0 2px">
+    <label class="chk"><input type="checkbox" id="pdnor">
+      Не брать маршруты от сервера (route-nopull)</label>
+    <div class="hint" style="margin-top:4px">Сервер не сможет подсунуть свои подсети и default:
+      маршруты останутся только те, что вписаны в конфиг руками.</div>
   </div>
   <label>Конфиг</label>
   <textarea id="pdtext" style="min-height:190px" spellcheck="false"></textarea>
@@ -1404,8 +1416,10 @@ function render(){
     const plus=(x.full_tunnel||sel)?'':'<button class="ico'+(ax?' on':'')+'" data-act="aux" title="'+
       (ax?'Отключить доп. туннель':'Подключить как доп.: в него уйдут только его сети, интернет останется у основного')+
       '">'+(ax?'−':'+')+'</button>';
+    const nor=x.noroute?'<span class="badge" style="background:#2a2338;color:#b9a6ff;margin-left:6px" '+
+      'title="Не берёт маршруты от сервера (route-nopull)">без маршр.</span>':'';
     return '<div class="prof'+(sel?' sel':'')+(ax?' aux':'')+'" data-id="'+esc(x.id)+'">'+
-      '<span class="dot"></span><div style="min-width:0"><div class="pname">'+esc(x.name)+'</div>'+
+      '<span class="dot"></span><div style="min-width:0"><div class="pname">'+esc(x.name)+nor+'</div>'+
       '<div class="pmeta">'+esc(meta)+'</div></div>'+
       '<div class="acts"><button class="ico" data-act="go" title="Подключить основным">▶</button>'+plus+key+
       '<button class="ico" data-act="edit" title="Редактировать профиль">&#9998;</button></div></div>';
@@ -1550,6 +1564,8 @@ async function openProfile(id){
   document.getElementById('pdtext').value=r.text||'';
   document.getElementById('pdcreds').style.display=r.type==='openvpn'?'block':'none';
   document.getElementById('pdkey').style.display=r.type==='openvpn'?'block':'none';
+  document.getElementById('pdnorbox').style.display=r.type==='openvpn'?'block':'none';
+  document.getElementById('pdnor').checked=!!r.noroute;
   document.getElementById('pduser').value='';
   document.getElementById('pdpass').value='';
   document.getElementById('pdkp').value='';
@@ -1564,6 +1580,8 @@ async function pdSave(){
     body:JSON.stringify({id:PD.id,name:document.getElementById('pdname').value.trim(),
                          text:document.getElementById('pdtext').value})});
   if(!r||!r.ok){ o.textContent='не сохранилось: '+((r&&r.error)||'нет ответа'); return; }
+  await api('/api/noroute',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:PD.id,on:document.getElementById('pdnor').checked})});
   const u=document.getElementById('pduser').value.trim();
   const p=document.getElementById('pdpass').value;
   if(u&&p){
@@ -1958,6 +1976,30 @@ class Handler(BaseHTTPRequestHandler):
             if len(out) > 6000:
                 out = out[:6000] + "\n… (обрезано)"
             return self._send(200, json.dumps({"out": out}, ensure_ascii=False))
+
+        if u.path == "/api/noroute":
+            try:
+                o = json.loads(body.decode() or "{}")
+            except Exception:  # noqa: BLE001
+                o = {}
+            pid = str(o.get("id") or "")
+            if not profile(pid):
+                return self._send(404, json.dumps({"error": "нет такого профиля"},
+                                                  ensure_ascii=False))
+            marker = os.path.join(profile_dir(pid), "noroute")
+            if o.get("on"):
+                write(marker, "%d\n" % int(time.time()))
+            elif os.path.exists(marker):
+                os.remove(marker)
+            # профиль уже подключён — перезапускаем, чтобы флаг применился
+            if str(S.get("active_id") or "") == pid:
+                # переподключение, чтобы флаг применился к живому туннелю
+                net("disconnect", timeout=60)
+                net("connect", pid, timeout=120)
+            elif any(a.get("id") == pid for a in (S.get("aux") or [])):
+                net("aux", "off", pid, timeout=30)
+                net("aux", "on", pid, timeout=90)
+            return self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
 
         if u.path == "/api/connect":
             pid = (q.get("id") or [""])[0]
