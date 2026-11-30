@@ -385,6 +385,8 @@ aux_ovpn_up() {
         case "$(tail -5 "$DATA/aux-$_id.log" 2>/dev/null)" in
             *"Private Key Password"*|*"neither stdin nor stderr are a tty"*)
                 set_warn "ключ профиля $_id защищён паролем — задай его кнопкой с ключом на карточке профиля" ;;
+            *"Cannot load inline certificate"*|*"Expecting: CERTIFICATE"*)
+                set_warn "в профиле $_id перепутаны блоки <cert> и <key>: в <cert> лежит приватный ключ. Открой профиль карандашом и сохрани — приложение переставит их само" ;;
             *"is already active"*)
                 set_warn "сервер пускает только один сеанс на этого пользователя: сеанс ещё занят прошлым подключением ($_id)" ;;
             *) set_warn "доп. туннель $_id не получил адрес (сервер недоступен или ошибка в профиле)" ;;

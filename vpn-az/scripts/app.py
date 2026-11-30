@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "3.12.2"
+VERSION = "3.12.3"
 DATA = os.environ.get("DATA", "/data")
 PORT = int(os.environ.get("APP_PORT", "8666"))
 NET_SH = os.path.join(DATA, "net.sh")
@@ -246,6 +246,22 @@ def save_profile(pid, name, ptype):
           json.dumps({"name": name, "type": ptype, "created": int(time.time())}, ensure_ascii=False))
 
 
+def swap_inline_certkey(text):
+    """В части сборок .ovpn сертификат и ключ лежат наоборот: в <cert> — приватный
+    ключ, в <key> — сертификат. OpenVPN в этом случае падает с «Cannot load inline
+    certificate file». Меняем блоки местами и сообщаем вызывающему."""
+    mc = re.search(r"(<cert>)(.*?)(</cert>)", text, re.S)
+    mk = re.search(r"(<key>)(.*?)(</key>)", text, re.S)
+    if not (mc and mk):
+        return text, False
+    cb, kb = mc.group(2), mk.group(2)
+    if "PRIVATE KEY" in cb and "CERTIFICATE" in kb and "PRIVATE KEY" not in kb:
+        out = text.replace(mc.group(0), mc.group(1) + kb + mc.group(3), 1)
+        out = out.replace(mk.group(0), mk.group(1) + cb + mk.group(3), 1)
+        return out, True
+    return text, False
+
+
 def import_files(files, name="", user="", password="***", expect=None, keypass=""):
     """files: список (filename, bytes). Возвращает (id, warnings)."""
     cfg = None
@@ -269,6 +285,11 @@ def import_files(files, name="", user="", password="***", expect=None, keypass="
         text = blob.decode("latin-1")
     if not text.strip():
         raise ValueError("пустой конфиг")
+    if fname.lower().endswith(".ovpn"):
+        text, _swapped = swap_inline_certkey(text)
+        if _swapped:
+            warnings.append("в .ovpn блоки <cert> и <key> были перепутаны местами — "
+                            "поправил, иначе OpenVPN не смог бы загрузить сертификат")
     is_ovpn = fname.lower().endswith(".ovpn")
     if is_ovpn and "remote " not in text and "remote " not in text.replace("\r", ""):
         raise ValueError("в .ovpn нет строки remote — это не профиль подключения")
@@ -2181,6 +2202,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, json.dumps(
                         {"error": "в конфиге WireGuard нет [Interface]/PrivateKey"},
                         ensure_ascii=False))
+                t, _swapped = swap_inline_certkey(t)
                 write(find_conf(pid), t if t.endswith("\n") else t + "\n")
             if name:
                 d = profile_dir(pid)
